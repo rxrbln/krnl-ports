@@ -337,7 +337,7 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +}
 --- /dev/null
 +++ b/src/video/krnl/SDL_krnlpresent.cc
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,77 @@
 +// gpu-srv bridge for SDL3's software window surface.
 +// SPDX-License-Identifier: GPL-2.0-only
 +
@@ -382,14 +382,22 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +    static_cast<usr::Drm2d*>(display)->destroy(buffer);
 +}
 +
-+bool KRNL_Clear(void* display, int x, int y, int w, int h) {
++// The layout of SDL_Rect
++struct Rect {
++    int x, y, w, h;
++};
++
++bool KRNL_Clear(void* display, const Rect* rects, int count) {
 +    auto& drm = *static_cast<usr::Drm2d*>(display);
-+    drm.begin(abi::GpuCmdOp::kFillRect);
-+    drm.put(abi::kDrmHandleScanout, x, y, w, h, 0u);
-+    drm.end();
-+    drm.begin(abi::GpuCmdOp::kPresent);
-+    drm.put(abi::kDrmHandleScanout, x, y, w, h, 0u);
-+    drm.end();
++    for (int i = 0; i < count; ++i) {
++        const Rect& r = rects[i];
++        drm.begin(abi::GpuCmdOp::kFillRect);
++        drm.put(abi::kDrmHandleScanout, r.x, r.y, r.w, r.h, 0u);
++        drm.end();
++        drm.begin(abi::GpuCmdOp::kPresent);
++        drm.put(abi::kDrmHandleScanout, r.x, r.y, r.w, r.h, 0u);
++        drm.end();
++    }
 +    return drm.submit() == 0;
 +}
 +
@@ -409,7 +417,7 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +} // extern "C"
 --- /dev/null
 +++ b/src/video/krnl/SDL_krnlvideo.c
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,350 @@
 +// SDL3 video backend for krnl's single scanout and process-wide GL context.
 +// SPDX-License-Identifier: GPL-2.0-only
 +
@@ -433,7 +441,7 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +extern void KRNL_CloseDisplay(void *display);
 +extern Uint32 KRNL_CreateBuffer(void *display, int w, int h);
 +extern void KRNL_DestroyBuffer(void *display, Uint32 buffer);
-+extern bool KRNL_Clear(void *display, int x, int y, int w, int h);
++extern bool KRNL_Clear(void *display, const SDL_Rect *rects, int count);
 +extern bool KRNL_Present(void *display, Uint32 buffer, const void *pixels, int pitch,
 +                         int x, int y, int w, int h, bool vsync);
 +
@@ -509,12 +517,42 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +    if (SDL_GetKeyboardFocus() == window) SDL_SetKeyboardFocus(NULL);
 +}
 +
++// Clear the part of the screen that a shown surface at old covered and one at now does not.
++static bool ClearUncovered(SDL_VideoData *data, const SDL_Rect *old, const SDL_Rect *now)
++{
++    const SDL_Rect screen = { 0, 0, data->width, data->height };
++    SDL_Rect left, kept, bands[4];
++    int count = 0;
++    if (!SDL_GetRectIntersection(old, &screen, &left)) return true;
++    if (!SDL_GetRectIntersection(&left, now, &kept)) {
++        return KRNL_Clear(data->display, &left, 1);
++    }
++    // Above and below the kept part over the whole width, beside it in its rows
++    const SDL_Rect candidates[4] = {
++        { left.x, left.y, left.w, kept.y - left.y },
++        { left.x, kept.y + kept.h, left.w, left.y + left.h - kept.y - kept.h },
++        { left.x, kept.y, kept.x - left.x, kept.h },
++        { kept.x + kept.w, kept.y, left.x + left.w - kept.x - kept.w, kept.h },
++    };
++    for (int i = 0; i < 4; ++i) {
++        if (!SDL_RectEmpty(&candidates[i])) bands[count++] = candidates[i];
++    }
++    return !count || KRNL_Clear(data->display, bands, count);
++}
++
 +static void SetWindowSize(SDL_VideoDevice *device, SDL_Window *window)
 +{
 +    SDL_VideoData *data = device->internal;
 +    if (data->gl_window == window) {
 +        window->last_size_pending = false; // libGL fixes the drawable size at creation.
 +        return;
++    }
++    if (data->surface_window == window && !(window->flags & SDL_WINDOW_HIDDEN)) {
++        const SDL_Rect old = { window->x, window->y, data->surface->w, data->surface->h };
++        const SDL_Rect now = { window->x, window->y, window->pending.w, window->pending.h };
++        if (!ClearUncovered(data, &old, &now)) {
++            SDL_SetError("Cannot clear the area left by the krnl window");
++        }
 +    }
 +    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, window->pending.w, window->pending.h);
 +}
@@ -577,11 +615,9 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +    }
 +    const bool redraw = data->surface_window == window && !(window->flags & SDL_WINDOW_HIDDEN);
 +    if (redraw) {
-+        const SDL_Rect screen = { 0, 0, data->width, data->height };
-+        SDL_Rect old = { window->x, window->y, data->surface->w, data->surface->h };
-+        if (old.x < screen.w && old.y < screen.h && old.x > -old.w && old.y > -old.h &&
-+            SDL_GetRectIntersection(&old, &screen, &old) &&
-+            !KRNL_Clear(data->display, old.x, old.y, old.w, old.h)) {
++        const SDL_Rect old = { window->x, window->y, data->surface->w, data->surface->h };
++        const SDL_Rect now = { window->pending.x, window->pending.y, data->surface->w, data->surface->h };
++        if (!ClearUncovered(data, &old, &now)) {
 +            window->last_position_pending = false;
 +            return SDL_SetError("Cannot clear previous krnl window position");
 +        }

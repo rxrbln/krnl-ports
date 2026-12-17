@@ -37,7 +37,7 @@ with the names of SDL2 renamed to `KRNL2_SDL_`. A program links only one of them
 GPL, version 2, so the libraries are under the GPL as a whole.
 
 What the backend does: one display and one window. A software window starts at the origin of the scanout, moves and resizes, and is clipped
-to the display. An OpenGL window stays at the origin with the size of its context, through krnl's libGL,
+to the display; the area it leaves turns black. An OpenGL window stays at the origin with the size of its context, through krnl's libGL,
 one context per process. SDL's 2D renderer draws in software; the SDL GPU API, gamepads, haptics, sensors, recording, dynamic loading,
 processes and the folders of the user and the program are not there, nor thread priorities. Keyboard and mouse come from hid-srv, text as
 printable ASCII; PS/2 has the same codes for the cursor keys and the keypad, the cursor keys win. Playback goes to the first card of

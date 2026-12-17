@@ -142,7 +142,7 @@ int main(int argc, char **argv)
     int after = frames();
     CHECK(after > before);
     printf("[sdl3] PCM OK (%d frames)\n", after - before);
-    // Leave a clipped surface on scanout for the host to sample after exit.
+    // Leave a moved, clipped and shrunk surface on scanout for the host to sample after exit.
     window = SDL_CreateWindow("clip", 320, 240, 0);
     CHECK(window);
     SDL_Surface *surface = SDL_GetWindowSurface(window);
@@ -152,6 +152,7 @@ int main(int argc, char **argv)
     CHECK(SDL_FillSurfaceRect(surface, &marker, SDL_MapSurfaceRGB(surface, 220, 50, 60)));
     CHECK(SDL_UpdateWindowSurface(window));
     CHECK(SDL_SetWindowPosition(window, -80, 40));
+    CHECK(SDL_SetWindowSize(window, 200, 150));
     SDL_DestroyWindow(window);
     SDL_Quit();
     printf("[sdl3] PASS\n");
