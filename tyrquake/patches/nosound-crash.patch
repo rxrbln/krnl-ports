@@ -1,0 +1,17 @@
+sound: no crash at the start of a level with -nosound
+
+Without sound nobody allocates known_sfx, and S_ClearOverflow reads it
+when the memory is cleared for a new level. Seen as:
+  user fault isolated! killing task #15 (elf-exec) cause=0xe addr=0xb008
+
+--- a/common/snd_dma.c
++++ b/common/snd_dma.c
+@@ -279,6 +279,8 @@ S_ClearOverflow()
+ void
+ S_ClearOverflow()
+ {
++    if (!known_sfx)
++        return;
+     S_StopAllSounds(true);
+     struct known_sfx *known = known_sfx->overflow;
+ 

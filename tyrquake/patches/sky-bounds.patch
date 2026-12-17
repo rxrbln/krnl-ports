@@ -1,0 +1,17 @@
+GL sky: room for the last base vertex in DrawSkyLayers
+
+With all subdivisions of a sky face visible s_end is subdivisions + 1,
+and the copy of the edge vertex behind the loop goes to
+baseverts[subdivisions + 1], one entry behind the array on the stack.
+
+--- a/common/gl_rsurf.c
++++ b/common/gl_rsurf.c
+@@ -1451,7 +1451,7 @@ DrawSkyLayers(triangle_buffer_t *buffer,
+     subdivisions = qclamp((int)r_sky_quality.value, 1, MAX_SKY_QUALITY);
+     ds = 1.0f / subdivisions;
+ 
+-    vec3_t *baseverts = alloca((subdivisions + 1) * sizeof(vec3_t));
++    vec3_t *baseverts = alloca((subdivisions + 2) * sizeof(vec3_t));
+ 
+     materialchain_t dummy = {
+         .numverts = tribuf_min_verts,
