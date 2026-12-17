@@ -138,6 +138,8 @@ int main(int argc, char **argv)
     until = SDL_GetTicks() + 3000;
     while (SDL_GetAudioStreamQueued(stream) > 0 && SDL_GetTicks() < until) SDL_Delay(10);
     CHECK(SDL_GetAudioStreamQueued(stream) == 0);
+    // The device plays silence until the card has played the tone: closing it ends the stream of the card
+    SDL_Delay(300);
     SDL_DestroyAudioStream(stream);
     int after = frames();
     CHECK(after > before);
