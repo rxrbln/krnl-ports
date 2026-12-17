@@ -87,6 +87,24 @@ int main(int argc, char **argv)
     CHECK(motion);
     CHECK(down && up);
     printf("[sdl3] keyboard, text and mouse OK\n");
+
+    // The host moves a tablet from x 0x1000 to 0x5000 of 0x7fff: in relative mode half the width of the screen
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay());
+    CHECK(mode);
+    const float expected = (0x5000 - 0x1000) * 65535 / 0x7fff * (mode->w - 1) / 65535.0f;
+    float xrel = 0;
+    printf("[sdl3] tablet\n");
+    fflush(stdout);
+    until = SDL_GetTicks() + 3000;
+    while (SDL_GetTicks() < until && SDL_fabsf(xrel - expected) > 2) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_MOUSE_MOTION) xrel += event.motion.xrel;
+        }
+        SDL_Delay(5);
+    }
+    printf("[sdl3] tablet moved %.1f of %.1f pixels\n", xrel, expected);
+    CHECK(SDL_fabsf(xrel - expected) <= 2);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
 

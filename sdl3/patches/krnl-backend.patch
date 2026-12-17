@@ -194,7 +194,7 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +}
 --- /dev/null
 +++ b/src/video/krnl/SDL_krnlinput.cc
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,140 @@
 +// SDL3 input driver for krnl's multiplexed HID devices.
 +// SPDX-License-Identifier: GPL-2.0-only
 +
@@ -275,7 +275,8 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +        break;
 +    case abi::InputEvType::kAbs:
 +        if (ev.code < 2) {
-+            const float scale = ((ev.code ? window->h : window->w) - 1) / 65535.0f;
++            // The position is one on the screen, in either mode
++            const float scale = (display_size[ev.code] - 1) / 65535.0f;
 +            const int previous = last_abs[ev.code];
 +            last_abs[ev.code] = ev.value;
 +            if (SDL_GetRelativeMouseMode()) {
@@ -286,7 +287,7 @@ playback through snd-srv. From krnl pull request #33 by snuffy22.
 +            } else {
 +                float xy[2];
 +                SDL_GetMouseState(&xy[0], &xy[1]);
-+                xy[ev.code] = ev.value * ((display_size[ev.code] - 1) / 65535.0f) - (ev.code ? window->y : window->x);
++                xy[ev.code] = ev.value * scale - (ev.code ? window->y : window->x);
 +                SDL_SendMouseMotion(0, window, id, false, xy[0], xy[1]);
 +            }
 +        }
