@@ -1,0 +1,90 @@
+krnl: SDL3 linked statically, under private names
+
+krnl has no dynamic loader, so the build links SDL3 into the same
+archive, with its SDL_ symbols renamed to KRNL_SDL_, and the function
+table points at them at link time. The name of the program comes from
+/proc/argv. From krnl pull request #33 by snuffy22.
+
+--- a/src/sdl2_compat.c
++++ b/src/sdl2_compat.c
+@@ -136,7 +136,8 @@ extern "C" {
+ #else
+ #define SDL3_SYM(rc,fn,params,args,ret) \
+     typedef rc (SDLCALL *SDL3_##fn##_t) params; \
+-    static SDL3_##fn##_t SDL3_##fn = NULL;
++    extern rc SDLCALL KRNL_SDL_##fn params; \
++    static SDL3_##fn##_t const SDL3_##fn = KRNL_SDL_##fn;
+ #endif
+ #include "sdl3_syms.h"
+ 
+@@ -386,7 +387,14 @@ static bool SDL2Compat_CheckDebugLogging(void)
+ /* Obviously we can't use SDL_LoadObject() to load SDL3.  :)  */
+ /* FIXME: Updated library names after https://github.com/libsdl-org/SDL/issues/5626 solidifies.  */
+ static char loaderror[256];
+-#if defined(_WIN32)
++/* krnl links SDL3 privately. Retain the upstream version and quirk checks. */
++#if defined(__krnl__)
++    #if SDL2_COMPAT_VERSION_MINOR != 32 || SDL2_COMPAT_VERSION_PATCH != 76
++    #error Use sdl2-compat release-2.32.76
++    #endif
++    static bool Loaded_SDL3;
++    #define LoadSDL3Library() (Loaded_SDL3 = true)
++#elif defined(_WIN32)
+     static HMODULE Loaded_SDL3 = NULL;
+     #define DIRSEP "\\"
+     #define SDL3_LIBNAME "SDL3.dll"
+@@ -478,6 +486,9 @@ static char loaderror[256];
+ #endif
+ 
+ 
++#ifdef __krnl__
++static void UnloadSDL3(void) { Loaded_SDL3 = false; }
++#else
+ static void *
+ LoadSDL3Symbol(const char *fn, bool *okay)
+ {
+@@ -500,6 +511,7 @@ UnloadSDL3(void)
+     #include "sdl3_syms.h"
+     CloseSDL3Library();
+ }
++#endif
+ 
+ // This is used for the Torchlight Linux port which predates the official SDL2 release
+ static bool UseSDL2PrereleaseEvents;
+@@ -646,6 +658,18 @@ static void OS_GetExeName(char *buf, const unsigned maxpath, bool *use_base_path
+         buf[0] = '\0';
+     }
+ }
++#elif defined(__krnl__)
++static void OS_GetExeName(char *buf, const unsigned maxpath, bool *use_base_path)
++{
++    /* The first NUL-delimited field is argv[0]. Quirks use its basename. */
++    FILE *fp = fopen("/proc/argv", "rb");
++    size_t n = fp ? fread(buf, 1, maxpath - 1, fp) : 0;
++    if (fp) {
++        fclose(fp);
++    }
++    buf[n] = '\0';
++    *use_base_path = true;
++}
+ #else
+ #warning Please implement this for your platform.
+ static void OS_GetExeName(char *buf, const unsigned maxpath, bool *use_base_path)
+@@ -1078,8 +1102,6 @@ LoadSDL3(void)
+         if (!okay) {
+             SDL2COMPAT_stpcpy(loaderror, "Failed loading SDL3 library.");
+         } else {
+-            /* Load SDL_GetVersion() alone first to allow us to check and log the required SDL3 version */
+-            SDL3_GetVersion = (SDL3_GetVersion_t) LoadSDL3Symbol("SDL_GetVersion", &okay);
+             if (okay) {
+                 char sdl3verstr[16];
+                 char sdl3reqverstr[16];
+@@ -1137,8 +1159,6 @@ LoadSDL3(void)
+                     SDL2Compat_SetEnvAtStartup("SDL2_COMPAT", "1");
+                 }
+             }
+-            #define SDL3_SYM(rc,fn,params,args,ret) SDL3_##fn = (SDL3_##fn##_t) LoadSDL3Symbol("SDL_" #fn, &okay);
+-            #include "sdl3_syms.h"
+             if (!okay) {
+                 UnloadSDL3();
+             }

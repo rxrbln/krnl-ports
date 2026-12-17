@@ -4,7 +4,7 @@
 
 ARCH  ?= x86_64
 KRNL  ?= ..
-PORTS := tyrquake
+PORTS := tyrquake sdl3 sdl2-compat sdl12-compat
 
 TOP   := $(CURDIR)
 SDK   := $(abspath $(KRNL))/build/$(ARCH)/sdk.mk
@@ -18,9 +18,14 @@ all: $(PORTS)
 sdk:
 	$(MAKE) -C $(KRNL) ARCH=$(ARCH) sdk
 
-# Each port has its rules in <port>/port.mk, with these variables: OUT, DIST, SDK, P (the port's directory).
+# Each port has its rules in <port>/port.mk, with these variables: OUT, DIST, SDK, P (the port's directory) and BUILD, where
+# the ports it builds on have their results (BUILD/<port>).
 $(PORTS): sdk
-	$(MAKE) -f $@/port.mk ARCH=$(ARCH) SDK=$(SDK) OUT=$(OUT)/$@ DIST=$(DIST) P=$(TOP)/$@
+	$(MAKE) -f $@/port.mk ARCH=$(ARCH) SDK=$(SDK) OUT=$(OUT)/$@ DIST=$(DIST) P=$(TOP)/$@ BUILD=$(OUT)
+
+# What a port builds on
+sdl2-compat: sdl3
+sdl12-compat: sdl2-compat
 
 clean:
 	rm -rf build

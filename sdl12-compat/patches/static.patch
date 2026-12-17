@@ -1,0 +1,81 @@
+krnl: sdl2-compat linked statically, under private names
+
+krnl has no dynamic loader, so the build links sdl2-compat and SDL3 into
+the same archive, with the SDL_ symbols of sdl2-compat renamed to
+KRNL2_SDL_, and the function table points at them at link time. The
+name of the program comes from /proc/argv. From krnl pull request #33
+by snuffy22.
+
+--- a/src/SDL12_compat.c
++++ b/src/SDL12_compat.c
+@@ -107,7 +107,8 @@ extern "C" {
+ #else
+ #define SDL20_SYM(rc,fn,params,args,ret) \
+     typedef rc (SDLCALL *SDL20_##fn##_t) params; \
+-    static SDL20_##fn##_t SDL20_##fn = NULL;
++    extern rc SDLCALL KRNL2_SDL_##fn params; \
++    static SDL20_##fn##_t const SDL20_##fn = KRNL2_SDL_##fn;
+ #endif
+ #include "SDL20_syms.h"
+ 
+@@ -1246,7 +1247,15 @@ static SDL_bool SDL12COMPAT_CheckDebugLogging(void)
+ 
+ /* Obviously we can't use SDL_LoadObject() to load SDL2.  :)  */
+ static char loaderror[256];
+-#if defined(_WIN32)
++/* krnl resolves the private SDL2 entry points at static link time. */
++#if defined(__krnl__)
++    #if SDL12_COMPAT_VERSION != 78
++    #error Use sdl12-compat release-1.2.78
++    #endif
++    #define SDL20_REQUIRED_VER SDL_VERSIONNUM(2,0,7)
++    static SDL_bool Loaded_SDL20;
++    #define LoadSDL20Library() (Loaded_SDL20 = SDL_TRUE)
++#elif defined(_WIN32)
+     #define DIRSEP "\\"
+     #define SDL20_LIBNAME "SDL2.dll"
+     /* require SDL2 >= 2.0.12 for SDL_CreateThread binary compatibility */
+@@ -1355,6 +1364,9 @@ static char loaderror[256];
+ #define DIRSEP "/"
+ #endif
+ 
++#ifdef __krnl__
++static void UnloadSDL20(void) { Loaded_SDL20 = SDL_FALSE; }
++#else
+ static void *
+ LoadSDL20Symbol(const char *fn, int *okay)
+ {
+@@ -1377,6 +1389,7 @@ UnloadSDL20(void)
+     #include "SDL20_syms.h"
+     CloseSDL20Library();
+ }
++#endif
+ 
+ typedef struct QuirkEntryType
+ {
+@@ -1526,6 +1539,16 @@ static void OS_GetExeName(char *buf, const unsigned maxpath) {
+         buf[0] = '\0';
+     }
+ }
++#elif defined(__krnl__)
++static void OS_GetExeName(char *buf, const unsigned maxpath)
++{
++    FILE *fp = fopen("/proc/argv", "rb");
++    size_t n = fp ? fread(buf, 1, maxpath - 1, fp) : 0;
++    if (fp) {
++        fclose(fp);
++    }
++    buf[n] = '\0';
++}
+ #else
+ #warning Please implement this for your platform.
+ static void OS_GetExeName(char *buf, const unsigned maxpath) {
+@@ -1725,8 +1748,6 @@ LoadSDL20(void)
+         if (!okay) {
+             SDL12COMPAT_stpcpy(loaderror, "sdl12-compat: Failed loading SDL2 library.");
+         } else {
+-            #define SDL20_SYM(rc,fn,params,args,ret) SDL20_##fn = (SDL20_##fn##_t) LoadSDL20Symbol("SDL_" #fn, &okay);
+-            #include "SDL20_syms.h"
+             if (okay) {
+                 char sdl2verstr[16];
+                 char sdl2reqverstr[16];

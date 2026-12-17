@@ -1,0 +1,19 @@
+thread: krnl has no thread priorities
+
+krnl's pthreads have no scheduling policies:
+  src/thread/pthread/SDL_systhread.c:194:24: error: variable has incomplete type 'struct sched_param'
+  src/thread/pthread/SDL_systhread.c:201:9: error: call to undeclared function 'pthread_getschedparam'
+
+--- a/src/thread/pthread/SDL_systhread.c
++++ b/src/thread/pthread/SDL_systhread.c
+@@ -190,6 +190,10 @@ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
+ #ifdef SDL_PLATFORM_RISCOS
+     // FIXME: Setting thread priority does not seem to be supported
+     return true;
++#elif defined(SDL_PLATFORM_PRIVATE)
++    // krnl has no scheduling policies
++    (void)priority;
++    return SDL_Unsupported();
+ #else
+     struct sched_param sched;
+     int policy;

@@ -1,0 +1,30 @@
+time: no langinfo.h and tm_gmtoff on krnl
+
+krnl's libc keeps UTC and has neither:
+  src/time/unix/SDL_systime.c:27:10: fatal error: 'langinfo.h' file not found
+  src/time/unix/SDL_systime.c:204:35: error: no member named 'tm_gmtoff' in 'struct tm'
+langinfo.h is only used with HAVE_NL_LANGINFO.
+
+--- a/src/time/unix/SDL_systime.c
++++ b/src/time/unix/SDL_systime.c
+@@ -24,7 +24,9 @@
+ 
+ #include "../SDL_time_c.h"
+ #include <errno.h>
++#ifdef HAVE_NL_LANGINFO
+ #include <langinfo.h>
++#endif
+ #include <sys/time.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -200,7 +202,9 @@ bool SDL_TimeToDateTime(SDL_Time ticks, SDL_DateTime *dt, bool localTime)
+          * The notable exception is Solaris, where the timezone offset must still be retrieved in the strictly POSIX.1-2008
+          * compliant way.
+          */
+-#if (_POSIX_VERSION >= 202405L) || (!defined(sun) && !defined(__sun))
++#ifdef SDL_PLATFORM_PRIVATE
++        dt->utc_offset = 0; // krnl keeps UTC and has no tm_gmtoff
++#elif (_POSIX_VERSION >= 202405L) || (!defined(sun) && !defined(__sun))
+         dt->utc_offset = (int)tm->tm_gmtoff;
+ #else
+         if (localTime) {

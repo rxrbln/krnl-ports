@@ -1,0 +1,733 @@
+krnl: video, input, audio and file system backend
+
+A private platform of SDL (SDL_PLATFORM_PRIVATE) with the drivers in
+PRIVATE_bootstrap and PRIVATEAUDIO_bootstrap: one window on the scanout
+of gpu-srv, krnl's libGL, /dev/kbd and /dev/mouse of hid-srv, and PCM
+playback through snd-srv. From krnl pull request #33 by snuffy22.
+
+--- /dev/null
++++ b/include/build_config/SDL_build_config_private.h
+@@ -0,0 +1,49 @@
++// SDL configuration of krnl, selected by -DSDL_PLATFORM_PRIVATE
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++#include <SDL3/SDL_platform_defines.h>
++
++#define SDL_PLATFORM_PRIVATE_NAME "krnl"
++#define HAVE_LIBC 1
++#define HAVE_O_CLOEXEC 1
++#define HAVE_STDARG_H 1
++#define HAVE_STDDEF_H 1
++#define HAVE_STDINT_H 1
++#define HAVE_STDIO_H 1
++#define HAVE_STDLIB_H 1
++#define HAVE_STRING_H 1
++#define HAVE_FLOAT_H 1
++#define HAVE_MATH_H 1
++#define HAVE_GCC_SYNC_LOCK_TEST_AND_SET 1
++#define HAVE_MALLOC 1
++#define HAVE_CALLOC 1
++#define HAVE_REALLOC 1
++#define HAVE_FREE 1
++#define HAVE_MEMCPY 1
++#define HAVE_MEMMOVE 1
++#define HAVE_MEMSET 1
++#define HAVE_MEMCMP 1
++#define HAVE_STRLEN 1
++#define HAVE_CLOCK_GETTIME 1
++#define HAVE_NANOSLEEP 1
++#define HAVE_GMTIME_R 1
++#define HAVE_LOCALTIME_R 1
++#define SDL_TIMER_UNIX 1
++#define SDL_TIME_UNIX 1
++#define SDL_THREAD_PTHREAD 1
++#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1
++#define SDL_VIDEO_DRIVER_PRIVATE 1
++#define SDL_VIDEO_OPENGL 1
++#define SDL_AUDIO_DRIVER_PRIVATE 1
++#define SDL_FSOPS_POSIX 1
++#define SDL_LOADSO_DUMMY 1
++#define SDL_PROCESS_DUMMY 1
++#define SDL_CAMERA_DRIVER_DUMMY 1
++#define SDL_DIALOG_DUMMY 1
++#define SDL_TRAY_DUMMY 1
++#define SDL_JOYSTICK_DISABLED 1
++#define SDL_HAPTIC_DISABLED 1
++#define SDL_HIDAPI_DISABLED 1
++#define SDL_SENSOR_DISABLED 1
++#define SDL_POWER_DISABLED 1
++#define SDL_GPU_DISABLED 1
+--- /dev/null
++++ b/src/audio/krnl/SDL_krnlaudio.c
+@@ -0,0 +1,109 @@
++// SDL3 playback through the default krnl sound server card.
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include "SDL_internal.h"
++#include "audio/SDL_sysaudio.h"
++
++#include <fcntl.h>
++#include <unistd.h>
++
++struct SDL_PrivateAudioData {
++    int fd;
++    Uint64 deadline;
++    Uint8 pcm[2048]; // One libc shared-memory write, at most 512 stereo S16 frames.
++};
++
++static bool KRNL_OpenDevice(SDL_AudioDevice *device)
++{
++    // The control endpoint describes the format consumed by pcmC0D0p.
++    // Let SDL convert each application's stream without reconfiguring the card.
++    char status[256];
++    const int ctl = open("/dev/snd/controlC0", O_RDONLY);
++    if (ctl < 0) {
++        return SDL_SetError("Cannot open /dev/snd/controlC0");
++    }
++    const ssize_t n = read(ctl, status, sizeof(status) - 1);
++    close(ctl);
++    if (n <= 0) {
++        return SDL_SetError("Cannot read krnl sound card format");
++    }
++    status[n] = '\0';
++    const char *rate = SDL_strstr(status, " rate=");
++    const char *channels = SDL_strstr(status, " ch=");
++    const char *bits = SDL_strstr(status, " bits=");
++    const int hz = rate ? SDL_atoi(rate + 6) : 0;
++    const int ch = channels ? SDL_atoi(channels + 4) : 0;
++    const int depth = bits ? SDL_atoi(bits + 6) : 0;
++    if (hz < 4000 || hz > 192000 || (ch != 1 && ch != 2) || depth != 16) {
++        return SDL_SetError("Unsupported krnl PCM format: %d Hz, %d channels, %d bits", hz, ch, depth);
++    }
++
++    device->hidden = SDL_calloc(1, sizeof(*device->hidden));
++    if (!device->hidden) {
++        return false;
++    }
++    device->hidden->fd = open("/dev/snd/pcmC0D0p", O_WRONLY);
++    if (device->hidden->fd < 0) {
++        return SDL_SetError("Cannot open /dev/snd/pcmC0D0p");
++    }
++    device->spec.freq = hz;
++    device->spec.channels = ch;
++    device->spec.format = SDL_AUDIO_S16LE;
++    device->sample_frames = 512;
++    SDL_UpdatedAudioDeviceFormat(device);
++    return true;
++}
++
++static Uint8 *KRNL_GetDeviceBuf(SDL_AudioDevice *device, int *size)
++{
++    *size = device->buffer_size;
++    return device->hidden->pcm;
++}
++
++static bool KRNL_WaitDevice(SDL_AudioDevice *device)
++{
++    // SDL calls WaitDevice after mixing, outside its device lock. Do the
++    // synchronous IPC here so a slow sound server never holds the mix lock.
++    struct SDL_PrivateAudioData *data = device->hidden;
++    const Uint64 period = SDL_NS_PER_SECOND * device->sample_frames / device->spec.freq;
++    const Uint64 start = SDL_GetTicksNS();
++    if (data->deadline < start && start - data->deadline >= period) {
++        data->deadline = start;
++    }
++    data->deadline += period;
++    if (write(data->fd, data->pcm, device->buffer_size) != device->buffer_size) {
++        return SDL_SetError("krnl PCM write failed");
++    }
++    // Some drivers accept queued samples immediately. Pace those against an
++    // absolute deadline, counting time already spent in the server.
++    const Uint64 now = SDL_GetTicksNS();
++    if (now < data->deadline) {
++        SDL_DelayNS(data->deadline - now);
++    }
++    return true;
++}
++
++static void KRNL_CloseDevice(SDL_AudioDevice *device)
++{
++    if (device->hidden) {
++        if (device->hidden->fd >= 0) {
++            close(device->hidden->fd);
++        }
++        SDL_free(device->hidden);
++        device->hidden = NULL;
++    }
++}
++
++static bool KRNL_InitAudio(SDL_AudioDriverImpl *impl)
++{
++    impl->OnlyHasDefaultPlaybackDevice = true;
++    impl->OpenDevice = KRNL_OpenDevice;
++    impl->GetDeviceBuf = KRNL_GetDeviceBuf;
++    impl->WaitDevice = KRNL_WaitDevice;
++    impl->CloseDevice = KRNL_CloseDevice;
++    return true;
++}
++
++AudioBootStrap PRIVATEAUDIO_bootstrap = {
++    "krnl", "krnl PCM playback", KRNL_InitAudio, false, false
++};
+--- /dev/null
++++ b/src/filesystem/krnl/SDL_sysfilesystem.c
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include "SDL_internal.h"
++#include "filesystem/SDL_sysfilesystem.h"
++
++// krnl has no executable path query or per-user folder database.
++char *SDL_SYS_GetBasePath(void) { SDL_Unsupported(); return NULL; }
++char *SDL_SYS_GetExeName(void) { SDL_Unsupported(); return NULL; }
++char *SDL_SYS_GetPrefPath(const char *org, const char *app)
++{
++    (void)org;
++    (void)app;
++    SDL_Unsupported();
++    return NULL;
++}
++char *SDL_SYS_GetUserFolder(SDL_Folder folder)
++{
++    (void)folder;
++    SDL_Unsupported();
++    return NULL;
++}
+--- /dev/null
++++ b/src/video/krnl/SDL_krnlinput.cc
+@@ -0,0 +1,139 @@
++// SDL3 input driver for krnl's multiplexed HID devices.
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include "abi/input.h"
++#include "libc/fcntl.h"
++#include "libc/unistd.h"
++
++extern "C" {
++#include "SDL_internal.h"
++#include "video/SDL_sysvideo.h"
++#include "events/SDL_keyboard_c.h"
++#include "events/SDL_mouse_c.h"
++#include "events/scancodes_linux.h"
++}
++
++namespace {
++int keyboard = -1;
++int mouse = -1;
++int display_size[2];
++Uint64 retry_at;
++int last_abs[2] = {-1, -1};
++
++void open_devices() {
++    if (keyboard < 0) {
++        keyboard = open("/dev/kbd", O_RDONLY | O_NONBLOCK | O_EXCL | O_CLOEXEC);
++        if (keyboard >= 0) SDL_AddKeyboard(SDL_DEFAULT_KEYBOARD_ID, "krnl keyboard");
++    }
++    if (mouse < 0) {
++        mouse = open("/dev/mouse", O_RDONLY | O_NONBLOCK | O_EXCL | O_CLOEXEC);
++        if (mouse >= 0) SDL_AddMouse(SDL_DEFAULT_MOUSE_ID, "krnl mouse");
++    }
++    retry_at = SDL_GetTicks() + 1000;
++}
++
++SDL_Scancode scancode(Uint16 code) {
++    // PS/2 strips the E0 prefix, so navigation shares codes with the keypad.
++    // Follow krnl's console convention. VirtIO also sends full evdev codes.
++    switch (code) {
++    case 71: return SDL_SCANCODE_HOME;
++    case 72: return SDL_SCANCODE_UP;
++    case 73: return SDL_SCANCODE_PAGEUP;
++    case 75: return SDL_SCANCODE_LEFT;
++    case 77: return SDL_SCANCODE_RIGHT;
++    case 79: return SDL_SCANCODE_END;
++    case 80: return SDL_SCANCODE_DOWN;
++    case 81: return SDL_SCANCODE_PAGEDOWN;
++    case 82: return SDL_SCANCODE_INSERT;
++    case 83: return SDL_SCANCODE_DELETE;
++    default:
++        return code < SDL_arraysize(linux_scancode_table) ? linux_scancode_table[code] : SDL_SCANCODE_UNKNOWN;
++    }
++}
++
++void dispatch(SDL_Window* window, const abi::InputEvent& ev) {
++    constexpr SDL_MouseID id = SDL_DEFAULT_MOUSE_ID;
++    switch (static_cast<abi::InputEvType>(ev.type)) {
++    case abi::InputEvType::kKey:
++        // SDL maintains left/right modifier and repeat state from the key transitions.
++        SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, ev.code, scancode(ev.code), ev.value != 0);
++        if (ev.value && ev.ascii >= 32 && ev.ascii < 127 && !(ev.mods & (abi::kModCtrl | abi::kModAlt))) {
++            const char text[] = {static_cast<char>(ev.ascii), 0};
++            SDL_SendKeyboardText(text);
++        }
++        break;
++    case abi::InputEvType::kBtn: {
++        constexpr Uint8 buttons[] = {SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE,
++                                     SDL_BUTTON_X1, SDL_BUTTON_X2};
++        if (ev.code < SDL_arraysize(buttons)) SDL_SendMouseButton(0, window, id, buttons[ev.code], ev.value != 0);
++        break;
++    }
++    case abi::InputEvType::kRel:
++        if (ev.code < 2) {
++            SDL_SendMouseMotion(0, window, id, true, ev.code == 0 ? ev.value : 0, ev.code == 1 ? ev.value : 0);
++        } else if (ev.code < 4) {
++            SDL_SendMouseWheel(0, window, id, ev.code == 3 ? ev.value : 0, ev.code == 2 ? ev.value : 0,
++                               SDL_MOUSEWHEEL_NORMAL);
++        }
++        break;
++    case abi::InputEvType::kAbs:
++        if (ev.code < 2) {
++            const float scale = ((ev.code ? window->h : window->w) - 1) / 65535.0f;
++            const int previous = last_abs[ev.code];
++            last_abs[ev.code] = ev.value;
++            if (SDL_GetRelativeMouseMode()) {
++                // A tablet reports positions even when the app asks for deltas.
++                if (previous < 0) break;
++                const float delta = (ev.value - previous) * scale;
++                SDL_SendMouseMotion(0, window, id, true, ev.code ? 0 : delta, ev.code ? delta : 0);
++            } else {
++                float xy[2];
++                SDL_GetMouseState(&xy[0], &xy[1]);
++                xy[ev.code] = ev.value * ((display_size[ev.code] - 1) / 65535.0f) - (ev.code ? window->y : window->x);
++                SDL_SendMouseMotion(0, window, id, false, xy[0], xy[1]);
++            }
++        }
++        break;
++    case abi::InputEvType::kSync:
++        break;
++    }
++}
++
++void pump(SDL_Window* window, int fd) {
++    if (fd < 0) return;
++    // Bound work per pump to one HID queue so continuous motion cannot starve the app.
++    abi::InputEvent events[64];
++    const ssize_t bytes = read(fd, events, sizeof(events));
++    if (bytes <= 0) return;
++    for (size_t i = 0; i < static_cast<size_t>(bytes) / sizeof(events[0]); ++i) {
++        dispatch(window, events[i]);
++    }
++}
++
++bool set_relative_mode(bool) {
++    // HID already supplies raw deltas. SDL handles scaling and cursor constraints.
++    return true;
++}
++} // namespace
++
++extern "C" void KRNL_InitInput(int width, int height) {
++    display_size[0] = width;
++    display_size[1] = height;
++    SDL_GetMouse()->SetRelativeMouseMode = set_relative_mode;
++    open_devices();
++}
++
++extern "C" void KRNL_PumpEvents(SDL_VideoDevice* device) {
++    if (!device->windows) return;
++    if ((keyboard < 0 || mouse < 0) && SDL_GetTicks() >= retry_at) open_devices();
++    pump(device->windows, keyboard);
++    pump(device->windows, mouse);
++}
++
++extern "C" void KRNL_QuitInput(void) {
++    // SDL shuts down the keyboard and mouse subsystems before the video driver.
++    if (keyboard >= 0) close(keyboard);
++    if (mouse >= 0) close(mouse);
++    keyboard = mouse = -1;
++    last_abs[0] = last_abs[1] = -1;
++}
+--- /dev/null
++++ b/src/video/krnl/SDL_krnlpresent.cc
+@@ -0,0 +1,69 @@
++// gpu-srv bridge for SDL3's software window surface.
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include "common/drm2d.h"
++#include "libc/stdlib.h"
++
++namespace {
++alignas(4096) abi::IoRing ring;
++struct Placed {};
++} // namespace
++
++inline void* operator new(size_t, void* p, Placed) noexcept { return p; }
++
++extern "C" {
++
++void* KRNL_OpenDisplay(int* width, int* height) {
++    usr::ring_init(ring);
++    void* storage = malloc(sizeof(usr::Drm2d));
++    if (!storage) return nullptr;
++    auto* drm = new (storage, Placed{}) usr::Drm2d(ring);
++    if (!drm->open() || !drm->width || !drm->height) {
++        drm->~Drm2d();
++        free(storage);
++        return nullptr;
++    }
++    *width = static_cast<int>(drm->width);
++    *height = static_cast<int>(drm->height);
++    return drm;
++}
++
++void KRNL_CloseDisplay(void* display) {
++    if (!display) return;
++    static_cast<usr::Drm2d*>(display)->~Drm2d();
++    free(display);
++}
++
++uint32_t KRNL_CreateBuffer(void* display, int w, int h) {
++    return static_cast<usr::Drm2d*>(display)->create(abi::Fmt2d::kXrgb8888, w, h);
++}
++
++void KRNL_DestroyBuffer(void* display, uint32_t buffer) {
++    static_cast<usr::Drm2d*>(display)->destroy(buffer);
++}
++
++bool KRNL_Clear(void* display, int x, int y, int w, int h) {
++    auto& drm = *static_cast<usr::Drm2d*>(display);
++    drm.begin(abi::GpuCmdOp::kFillRect);
++    drm.put(abi::kDrmHandleScanout, x, y, w, h, 0u);
++    drm.end();
++    drm.begin(abi::GpuCmdOp::kPresent);
++    drm.put(abi::kDrmHandleScanout, x, y, w, h, 0u);
++    drm.end();
++    return drm.submit() == 0;
++}
++
++bool KRNL_Present(void* display, uint32_t buffer, const void* pixels, int pitch,
++                  int x, int y, int w, int h, bool vsync) {
++    auto& drm = *static_cast<usr::Drm2d*>(display);
++    if (!drm.write(buffer, abi::Fmt2d::kXrgb8888, 0, 0, w, h, pixels, pitch)) return false;
++    drm.begin(abi::GpuCmdOp::kBlit2d);
++    drm.put(abi::kDrmHandleScanout, buffer, x, y, 0u, 0u, w, h);
++    drm.end();
++    drm.begin(abi::GpuCmdOp::kPresent);
++    drm.put(abi::kDrmHandleScanout, x, y, w, h, vsync ? abi::kPageFlipFlagVsync : 0u);
++    drm.end();
++    return drm.submit() == 0;
++}
++
++} // extern "C"
+--- /dev/null
++++ b/src/video/krnl/SDL_krnlvideo.c
+@@ -0,0 +1,322 @@
++// SDL3 video backend for krnl's single scanout and process-wide GL context.
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include "SDL_internal.h"
++#include "video/SDL_sysvideo.h"
++#include "video/SDL_rect_c.h"
++#include "events/SDL_keyboard_c.h"
++#include "events/SDL_mouse_c.h"
++#include "events/SDL_windowevents_c.h"
++#include "GL/gl.h"
++
++// The build adapts private SDL driver tables and relies on these internal layouts.
++#if SDL_VERSION != SDL_VERSIONNUM(3, 4, 22)
++#error "Use SDL release-3.4.22 for the krnl backend"
++#endif
++
++extern void KRNL_InitInput(int width, int height);
++extern void KRNL_QuitInput(void);
++extern void KRNL_PumpEvents(SDL_VideoDevice *device);
++extern void *KRNL_OpenDisplay(int *width, int *height);
++extern void KRNL_CloseDisplay(void *display);
++extern Uint32 KRNL_CreateBuffer(void *display, int w, int h);
++extern void KRNL_DestroyBuffer(void *display, Uint32 buffer);
++extern bool KRNL_Clear(void *display, int x, int y, int w, int h);
++extern bool KRNL_Present(void *display, Uint32 buffer, const void *pixels, int pitch,
++                         int x, int y, int w, int h, bool vsync);
++
++struct SDL_VideoData {
++    void *display;
++    int width, height;
++    SDL_Window *surface_window;
++    SDL_Surface *surface;
++    Uint32 buffer;
++    SDL_Window *gl_window;
++    int swap_interval;
++    bool surface_vsync;
++};
++
++static bool VideoInit(SDL_VideoDevice *device)
++{
++    SDL_VideoData *data = device->internal;
++    SDL_DisplayMode mode = {0};
++    data->display = KRNL_OpenDisplay(&data->width, &data->height);
++    if (!data->display) {
++        return SDL_SetError("Cannot query krnl /dev/dri/card0");
++    }
++    mode.w = data->width;
++    mode.h = data->height;
++    mode.format = SDL_PIXELFORMAT_BGRX32; // gpu-srv uploads use little-endian XRGB8888.
++    if (!SDL_AddBasicVideoDisplay(&mode)) {
++        return false;
++    }
++    KRNL_InitInput(data->width, data->height);
++    return true;
++}
++
++static void VideoQuit(SDL_VideoDevice *device)
++{
++    KRNL_QuitInput();
++    if (device->internal->gl_window) {
++        glDestroyContext();
++    }
++    KRNL_CloseDisplay(device->internal->display);
++}
++
++static bool CreateWindow(SDL_VideoDevice *device, SDL_Window *window, SDL_PropertiesID props)
++{
++    (void)props;
++    if (window->next || window->prev) {
++        return SDL_SetError("krnl supports one window at a time");
++    }
++    // Keep the saved geometry in sync when SDL restores a window.
++    if (window->undefined_x || (window->flags & SDL_WINDOW_OPENGL))
++        window->floating.x = window->windowed.x = window->x = 0;
++    if (window->undefined_y || (window->flags & SDL_WINDOW_OPENGL))
++        window->floating.y = window->windowed.y = window->y = 0;
++    if (window->flags & SDL_WINDOW_OPENGL) {
++        window->floating.w = window->windowed.w = window->w = SDL_min(window->w, device->internal->width);
++        window->floating.h = window->windowed.h = window->h = SDL_min(window->h, device->internal->height);
++    }
++    return true;
++}
++
++static void ShowWindow(SDL_VideoDevice *device, SDL_Window *window)
++{
++    (void)device;
++    SDL_SetMouseFocus(window);
++    if (!(window->flags & SDL_WINDOW_NOT_FOCUSABLE)) {
++        SDL_SetKeyboardFocus(window);
++    }
++}
++
++static void HideWindow(SDL_VideoDevice *device, SDL_Window *window)
++{
++    (void)device;
++    if (SDL_GetMouseFocus() == window) SDL_SetMouseFocus(NULL);
++    if (SDL_GetKeyboardFocus() == window) SDL_SetKeyboardFocus(NULL);
++}
++
++static void SetWindowSize(SDL_VideoDevice *device, SDL_Window *window)
++{
++    SDL_VideoData *data = device->internal;
++    if (data->gl_window == window) {
++        window->last_size_pending = false; // libGL fixes the drawable size at creation.
++        return;
++    }
++    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_RESIZED, window->pending.w, window->pending.h);
++}
++
++static void DestroyFramebuffer(SDL_VideoDevice *device, SDL_Window *window)
++{
++    SDL_VideoData *data = device->internal;
++    if (window != data->surface_window) return;
++    data->surface_window = NULL;
++    KRNL_DestroyBuffer(data->display, data->buffer);
++    data->buffer = 0;
++    SDL_DestroySurface(data->surface);
++    data->surface = NULL;
++}
++
++static bool CreateFramebuffer(SDL_VideoDevice *device, SDL_Window *window,
++                              SDL_PixelFormat *format, void **pixels, int *pitch)
++{
++    SDL_VideoData *data = device->internal;
++    DestroyFramebuffer(device, window);
++    data->surface = SDL_CreateSurface(window->w, window->h, SDL_PIXELFORMAT_BGRX32);
++    if (!data->surface) return false;
++    data->surface_window = window;
++    data->buffer = KRNL_CreateBuffer(data->display, SDL_min(window->w, data->width),
++                                     SDL_min(window->h, data->height));
++    if (!data->buffer) {
++        DestroyFramebuffer(device, window);
++        return SDL_SetError("Cannot allocate krnl scanout buffer");
++    }
++    *format = data->surface->format;
++    *pixels = data->surface->pixels;
++    *pitch = data->surface->pitch;
++    return true;
++}
++
++static bool UpdateFramebuffer(SDL_VideoDevice *device, SDL_Window *window, const SDL_Rect *rects, int count)
++{
++    SDL_VideoData *data = device->internal;
++    SDL_Surface *surface = data->surface;
++    SDL_Rect span;
++    if (window->flags & SDL_WINDOW_HIDDEN) return true;
++    if (!SDL_GetSpanEnclosingRect(surface->w, surface->h, count, rects, &span)) return true;
++    // Keep the full software surface, but upload only the visible rows and columns.
++    if (window->x <= -surface->w || window->y <= -surface->h ||
++        window->x >= data->width || window->y >= data->height) return true;
++    const SDL_Rect screen = { -window->x, -window->y, data->width, data->height };
++    if (!SDL_GetRectIntersection(&span, &screen, &span)) return true;
++    const Uint8 *pixels = (Uint8 *)surface->pixels + (size_t)span.y * surface->pitch + span.x * 4;
++    return KRNL_Present(data->display, data->buffer, pixels, surface->pitch,
++                        window->x + span.x, window->y + span.y, span.w, span.h, data->surface_vsync)
++           || SDL_SetError("krnl framebuffer update failed");
++}
++
++static bool SetWindowPosition(SDL_VideoDevice *device, SDL_Window *window)
++{
++    SDL_VideoData *data = device->internal;
++    if (window->flags & SDL_WINDOW_OPENGL) {
++        window->last_position_pending = false;
++        return SDL_Unsupported();
++    }
++    const bool redraw = data->surface_window == window && !(window->flags & SDL_WINDOW_HIDDEN);
++    if (redraw) {
++        const SDL_Rect screen = { 0, 0, data->width, data->height };
++        SDL_Rect old = { window->x, window->y, data->surface->w, data->surface->h };
++        if (old.x < screen.w && old.y < screen.h && old.x > -old.w && old.y > -old.h &&
++            SDL_GetRectIntersection(&old, &screen, &old) &&
++            !KRNL_Clear(data->display, old.x, old.y, old.w, old.h)) {
++            window->last_position_pending = false;
++            return SDL_SetError("Cannot clear previous krnl window position");
++        }
++    }
++    SDL_SendWindowEvent(window, SDL_EVENT_WINDOW_MOVED, window->pending.x, window->pending.y);
++    if (!redraw) return true;
++    const SDL_Rect full = { 0, 0, data->surface->w, data->surface->h };
++    return UpdateFramebuffer(device, window, &full, 1);
++}
++
++static bool SetFramebufferVSync(SDL_VideoDevice *device, SDL_Window *window, int vsync)
++{
++    (void)window;
++    if (vsync != 0 && vsync != 1) return SDL_Unsupported();
++    device->internal->surface_vsync = vsync != 0;
++    return true;
++}
++
++static bool GetFramebufferVSync(SDL_VideoDevice *device, SDL_Window *window, int *vsync)
++{
++    (void)window;
++    *vsync = device->internal->surface_vsync;
++    return true;
++}
++
++static bool LoadGL(SDL_VideoDevice *device, const char *path)
++{
++    (void)device;
++    return !path || SDL_SetError("krnl GL is statically linked");
++}
++
++static SDL_FunctionPointer GetProc(SDL_VideoDevice *device, const char *name)
++{
++    (void)device;
++    return (SDL_FunctionPointer)krnl_gl_get_proc_address(name);
++}
++
++static void DefaultProfile(SDL_VideoDevice *device, int *mask, int *major, int *minor)
++{
++    (void)device;
++    *mask = 0;
++    *major = 1;
++    *minor = 5; // Baseline on krnl's fixed-function drivers.
++}
++
++static SDL_GLContext CreateContext(SDL_VideoDevice *device, SDL_Window *window)
++{
++    if (device->internal->gl_window) {
++        SDL_SetError("krnl supports one GL context");
++        return NULL;
++    }
++    if (device->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES ||
++        device->gl_config.multisamplebuffers || device->gl_config.stereo ||
++        device->gl_config.share_with_current_context) {
++        SDL_SetError("Unsupported krnl GL configuration");
++        return NULL;
++    }
++    glContextAttribs(device->gl_config.major_version, device->gl_config.minor_version,
++                     device->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_CORE,
++                     (device->gl_config.flags & SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG) != 0);
++    glWindowAlpha(device->gl_config.alpha_size > 0);
++    if (!glCreateWindowContext(device->gl_config.double_buffer != 0, window->w, window->h)) {
++        SDL_SetError("Cannot create krnl GL %d.%d context",
++                     device->gl_config.major_version, device->gl_config.minor_version);
++        return NULL;
++    }
++    device->internal->gl_window = window;
++    return (SDL_GLContext)device->internal;
++}
++
++static bool MakeCurrent(SDL_VideoDevice *device, SDL_Window *window, SDL_GLContext context)
++{
++    if (!context) return true;
++    return (context == (SDL_GLContext)device->internal && window == device->internal->gl_window)
++           || SDL_SetError("Invalid krnl GL context or window");
++}
++
++static bool DestroyContext(SDL_VideoDevice *device, SDL_GLContext context)
++{
++    if (!device->internal->gl_window || context != (SDL_GLContext)device->internal) {
++        return SDL_SetError("Invalid krnl GL context");
++    }
++    glDestroyContext();
++    device->internal->gl_window = NULL;
++    return true;
++}
++
++static bool SetSwapInterval(SDL_VideoDevice *device, int interval)
++{
++    if (interval != 0 && interval != 1) return SDL_Unsupported();
++    device->internal->swap_interval = interval;
++    return true;
++}
++
++static bool GetSwapInterval(SDL_VideoDevice *device, int *interval)
++{
++    *interval = device->internal->swap_interval;
++    return true;
++}
++
++static bool SwapWindow(SDL_VideoDevice *device, SDL_Window *window)
++{
++    if (device->internal->gl_window != window) return SDL_SetError("No krnl GL context for window");
++    glSwapBuffers(device->internal->swap_interval != 0);
++    return true;
++}
++
++static void DeleteDevice(SDL_VideoDevice *device)
++{
++    SDL_free(device->internal);
++    SDL_free(device);
++}
++
++static SDL_VideoDevice *CreateDevice(void)
++{
++    SDL_VideoDevice *device = SDL_calloc(1, sizeof(*device));
++    if (!device) return NULL;
++    device->internal = SDL_calloc(1, sizeof(*device->internal));
++    if (!device->internal) {
++        SDL_free(device);
++        return NULL;
++    }
++    device->VideoInit = VideoInit;
++    device->VideoQuit = VideoQuit;
++    device->PumpEvents = KRNL_PumpEvents;
++    device->CreateSDLWindow = CreateWindow;
++    device->ShowWindow = ShowWindow;
++    device->HideWindow = HideWindow;
++    device->SetWindowPosition = SetWindowPosition;
++    device->SetWindowSize = SetWindowSize;
++    device->checked_texture_framebuffer = true;
++    device->CreateWindowFramebuffer = CreateFramebuffer;
++    device->UpdateWindowFramebuffer = UpdateFramebuffer;
++    device->DestroyWindowFramebuffer = DestroyFramebuffer;
++    device->SetWindowFramebufferVSync = SetFramebufferVSync;
++    device->GetWindowFramebufferVSync = GetFramebufferVSync;
++    device->GL_LoadLibrary = LoadGL;
++    device->GL_GetProcAddress = GetProc;
++    device->GL_DefaultProfileConfig = DefaultProfile;
++    device->GL_CreateContext = CreateContext;
++    device->GL_MakeCurrent = MakeCurrent;
++    device->GL_DestroyContext = DestroyContext;
++    device->GL_SetSwapInterval = SetSwapInterval;
++    device->GL_GetSwapInterval = GetSwapInterval;
++    device->GL_SwapWindow = SwapWindow;
++    device->free = DeleteDevice;
++    return device;
++}
++
++VideoBootStrap PRIVATE_bootstrap = { "krnl", "krnl gpu-srv", CreateDevice, NULL, false };
