@@ -29,15 +29,15 @@ static void cleanup(void)
     unlink("utf8.txt");
     unlink("sdldata1");
     unlink("sdldata2");
-    chdir("/");
+    chdir("..");
     rmdir(scratch);
 }
 
-// testfile unconditionally unlinks two relative names. Never run it in the
-// caller's directory, and never reuse an existing scratch directory.
+// testfile unconditionally unlinks two relative names. Run it in a new
+// directory below the current one, which has to be writable.
 static int prepare(const char *test)
 {
-    snprintf(scratch, sizeof(scratch), "/fs/sdl12-%d", (int)getpid());
+    snprintf(scratch, sizeof(scratch), "sdl12-%d", (int)getpid());
     if (mkdir(scratch, 0700) != 0 || chdir(scratch) != 0 || atexit(cleanup) != 0) return -1;
     if (!strcmp(test, "testfile")) return 0;
     const int blit = !strcmp(test, "testblitspeed");
