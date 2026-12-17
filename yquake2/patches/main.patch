@@ -1,0 +1,6 @@
+--- a/src/backends/unix/main.c
++++ b/src/backends/unix/main.c
+@@ -114,1 +114,2 @@
+-#ifndef __HAIKU__
++/* krnl has a single UID (0) and no setuid executables. */
++#if !defined(__HAIKU__) && !defined(__krnl__)

@@ -1,0 +1,12 @@
+--- a/src/backends/unix/system.c
++++ b/src/backends/unix/system.c
+@@ -458 +458,8 @@
+-		/* skip it if it just doesn't exist */
++		/* The base game is linked into the executable on krnl. */
++		if (YQ_Builtin(name))
++		{
++			game_library = dlopen(name, RTLD_NOW);
++			break;
++		}
++
++		/* skip it if it just doesn't exist */

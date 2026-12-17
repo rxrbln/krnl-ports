@@ -13,8 +13,12 @@ In a checkout of its own, `KRNL=<krnl tree>` names the tree to build against.
 | Port | Program | Needs at run time |
 |------|---------|-------------------|
 | `tyrquake` | [TyrQuake](https://disenchant.net/tyrquake/) 0.71, NetQuake with OpenGL | `id1/pak0.pak` of Quake, given with `-basedir` |
+| `yquake2` | [Yamagi Quake II](yquake2/README.md), x86_64 with GL3, GL1 and software rendering | Classic Quake II `baseq2/pak0.pak` in the working directory |
 
-Tested: x86_64 in QEMU (`timedemo demo1`). x86 builds. The other architectures do not link yet, as krnl lacks the helper functions of the
+Yamagi needs a krnl tree with SDL3 and POSIX support. See the [build and test instructions](yquake2/README.md).
+The default x86_64 build includes Yamagi when `SDL3_SRC` is set.
+
+TyrQuake was tested on x86_64 in QEMU (`timedemo demo1`). x86 builds. The other architectures do not link yet, as krnl lacks the helper functions of the
 compiler for `long double` there.
 
 ## A new port
