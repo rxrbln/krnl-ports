@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<stkconfig version="8">
+  <Audio sfx_on="false" music_on="false"/>
+  <Video max_texture_size="128" real_width="1920" real_height="1080" width="1920" height="1080"
+         force_legacy_device="true" render_driver="opengl"
+         fullscreen="false" prev_fullscreen="false" remember_window_location="false"
+         show_fps="false" show_story_mode_timer="true" show_speedrun_timer="false"
+         split_screen_horizontally="true" enable_texture_compression="true"
+         enable_dynamic_lights="false" old_driver_popup="false"
+         enable_high_definition_textures="2" enable_glow="false" enable_bloom="false"
+         enable_light_shaft="false" enable_dof="false" ssr="false" hq_mipmap="false"
+         vulkan_fullscreen_desktop="true" non_ge_fullscreen_desktop="false"/>
+  <GFX swap-interval-vsync="0" geometry-level="2" anisotropic="0"
+       animated-characters="true" motionblur_enabled="false" mlaa="false"
+       ssao="false" light_scatter="false" pcss="false" Degraded_IBL="true"/>
+  <server-bookmarks/>
+  <server-bookmarks-order/>
+  <address-history/>
+  <ipv4-stun-servers/>
+  <ipv6-stun-servers/>
+  <num-karts-per-gamemode/>
+  <enable_internet value="2"/>
+</stkconfig>

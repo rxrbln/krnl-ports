@@ -13,6 +13,7 @@ In a checkout of its own, `KRNL=<krnl tree>` names the tree to build against.
 | Port | Program | Needs at run time |
 |------|---------|-------------------|
 | `tyrquake` | [TyrQuake](https://disenchant.net/tyrquake/) 0.71, NetQuake with OpenGL | `id1/pak0.pak` of Quake, given with `-basedir` |
+| `supertuxkart` | [SuperTuxKart 1.5 offline game and mesh test](supertuxkart/README.md), opt-in | x86_64, GNU host archives, gpu-srv, game data |
 | `sdl3` | [SDL](https://libsdl.org) 3.4.22 with a backend for krnl: `lib/libSDL3.a`, `include` | gpu-srv, hid-srv, snd-srv |
 | `sdl2-compat` | [sdl2-compat](https://github.com/libsdl-org/sdl2-compat) 2.32.76 on `sdl3`: `lib/libSDL2.a`, `include` | the same |
 | `sdl12-compat` | [sdl12-compat](https://github.com/libsdl-org/sdl12-compat) 1.2.78 on `sdl2-compat`: `lib/libSDL.a`, `include` | the same |

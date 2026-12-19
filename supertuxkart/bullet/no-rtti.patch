@@ -1,0 +1,102 @@
+--- a/lib/bullet/src/BulletCollision/CollisionDispatch/SphereTriangleDetector.cpp
++++ b/lib/bullet/src/BulletCollision/CollisionDispatch/SphereTriangleDetector.cpp
+@@ -54,16 +54,16 @@
+         // be wrong in case of a static body - it causes #2522 (puck suddenly
+         // pushed in air). So in case of a static triangle mesh, recompute
+         // the normal just based on the triangle mesh:
+-        const btManifoldResult *mani = dynamic_cast<btManifoldResult*>(&output);
++        const btManifoldResult *mani = output.asManifold();
+         if(mani)
+         {
+             // Find the triangle:
+             const btCollisionObject *co = mani->getBody0Internal();
+-            const btTriangleShape *tri = dynamic_cast<const btTriangleShape*>(co->getCollisionShape());
++            const btTriangleShape *tri = co->getCollisionShape() ? co->getCollisionShape()->asTriangle() : nullptr;
+             if(!tri)
+             {
+                 co  = mani->getBody1Internal();
+-                tri = dynamic_cast<const btTriangleShape*>(co->getCollisionShape());
++                tri = co->getCollisionShape() ? co->getCollisionShape()->asTriangle() : nullptr;
+             }
+             // If we have a triangle and it is static, recompute the normal
+             if(tri && co->isStaticOrKinematicObject())
+--- a/lib/bullet/src/BulletCollision/CollisionDispatch/btManifoldResult.h
++++ b/lib/bullet/src/BulletCollision/CollisionDispatch/btManifoldResult.h
+@@ -66,6 +66,7 @@
+ 	btManifoldResult(btCollisionObject* body0,btCollisionObject* body1);
+ 
+ 	virtual ~btManifoldResult() {};
++	virtual const btManifoldResult* asManifold() const { return this; }
+ 
+ 	void	setPersistentManifold(btPersistentManifold* manifoldPtr)
+ 	{
+--- a/lib/bullet/src/BulletCollision/CollisionShapes/btCollisionShape.h
++++ b/lib/bullet/src/BulletCollision/CollisionShapes/btCollisionShape.h
+@@ -21,6 +21,7 @@
+ #include "LinearMath/btMatrix3x3.h"
+ #include "BulletCollision/BroadphaseCollision/btBroadphaseProxy.h" //for the shape types
+ class btSerializer;
++class btTriangleShape;
+ 
+ 
+ ///The btCollisionShape class provides an interface for collision shapes that can be shared among btCollisionObjects.
+@@ -31,6 +32,8 @@
+ 	void* m_userPointer;
+ 
+ public:
++	// krnl: query the concrete type without RTTI.
++	virtual const btTriangleShape* asTriangle() const { return nullptr; }
+ 
+ 	btCollisionShape() : m_shapeType (INVALID_SHAPE_PROXYTYPE), m_userPointer(0)
+ 	{
+--- a/lib/bullet/src/BulletCollision/CollisionShapes/btTriangleShape.h
++++ b/lib/bullet/src/BulletCollision/CollisionShapes/btTriangleShape.h
+@@ -24,6 +24,7 @@
+ 
+ 
+ public:
++	virtual const btTriangleShape* asTriangle() const { return this; }
+ 
+ 	btVector3	m_vertices1[3];
+ 
+--- a/lib/bullet/src/BulletCollision/NarrowPhaseCollision/btDiscreteCollisionDetectorInterface.h
++++ b/lib/bullet/src/BulletCollision/NarrowPhaseCollision/btDiscreteCollisionDetectorInterface.h
+@@ -20,6 +20,7 @@
+ #include "LinearMath/btTransform.h"
+ #include "LinearMath/btVector3.h"
+ class btStackAlloc;
++class btManifoldResult;
+ 
+ /// This interface is made to be used by an iterative approach to do TimeOfImpact calculations
+ /// This interface allows to query for closest points and penetration depth between two (convex) objects
+@@ -33,6 +34,8 @@
+ 	{
+ 	
+ 		virtual ~Result(){}	
++		// krnl: preserve STK static triangle normal handling without RTTI.
++		virtual const btManifoldResult* asManifold() const { return nullptr; }
+ 
+ 		///setShapeIdentifiersA/B provides experimental support for per-triangle material / custom material combiner
+ 		virtual void setShapeIdentifiersA(int partId0,int index0)=0;
+--- a/lib/bullet/src/BulletCollision/NarrowPhaseCollision/btGjkPairDetector.cpp
++++ b/lib/bullet/src/BulletCollision/NarrowPhaseCollision/btGjkPairDetector.cpp
+@@ -452,16 +452,16 @@
+         // be wrong in case of a static body - it causes #2522 (puck suddenly
+         // pushed in air). So in case of a static triangle mesh, recompute
+         // the normal just based on the triangle mesh:
+-        const btManifoldResult *mani = dynamic_cast<btManifoldResult*>(&output);
++        const btManifoldResult *mani = output.asManifold();
+         if(mani)
+         {
+             // Find the triangle:
+             const btCollisionObject *co = mani->getBody0Internal();
+-            const btTriangleShape *tri = dynamic_cast<const btTriangleShape*>(co->getCollisionShape());
++            const btTriangleShape *tri = co->getCollisionShape() ? co->getCollisionShape()->asTriangle() : nullptr;
+             if(!tri)
+             {
+                 co  = mani->getBody1Internal();
+-                tri = dynamic_cast<const btTriangleShape*>(co->getCollisionShape());
++                tri = co->getCollisionShape() ? co->getCollisionShape()->asTriangle() : nullptr;
+             }
+             // If we have a triangle and it is static, recompute the normal
+             if(tri && co->isStaticOrKinematicObject())

@@ -1,0 +1,149 @@
+--- a/lib/irrlicht/source/Irrlicht/CFileSystem.cpp
++++ b/lib/irrlicht/source/Irrlicht/CFileSystem.cpp
+@@ -20,7 +20,7 @@
+ #include "CLimitReadFile.h"
+ #include "irrList.h"
+ 
+-#include "io/file_manager.hpp"
++#include <sys/stat.h>
+ 
+ #if defined (_IRR_WINDOWS_API_)
+ 	#include "utils/string_utils.hpp"
+@@ -963,7 +963,8 @@
+ //! Determines if a file exists and could be opened (thread-safe, ignore file archives), this function returns false for directory
+ bool CFileSystem::existFileOnly(const path& filename) const
+ {
+-	if (FileManager::isDirectory(filename.c_str()))
++	struct stat info;
++	if (stat(filename.c_str(), &info) == 0 && S_ISDIR(info.st_mode))
+ 		return false;
+ 
+ 	io::IReadFile* file = createReadFile(filename);
+--- a/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
++++ b/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
+@@ -17,7 +17,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include "SIrrCreationParameters.h"
+-#include "COpenGLExtensionHandler.h"
++#include "COpenGLDriver.h"
+ #include "COGLES2Driver.h"
+ 
+ #include "guiengine/engine.hpp"
+@@ -214,9 +214,8 @@
+ 	{
+ 		// Irrlicht calls gl function when quiting, but SDL has dropped its context, manually clear the loaded GL functions
+ #ifdef _IRR_COMPILE_WITH_OPENGL_
+-		irr::video::COpenGLExtensionHandler* h = dynamic_cast<irr::video::COpenGLExtensionHandler*>(VideoDriver);
+-		if (h)
+-			h->clearGLExtensions();
++		if (VideoDriver->getDriverType() == video::EDT_OPENGL)
++			static_cast<video::COpenGLDriver*>(VideoDriver)->clearGLExtensions();
+ #endif
+ #ifdef _IRR_COMPILE_WITH_OGLES2_
+ 		irr::video::COGLES2Driver* es2 = dynamic_cast<irr::video::COGLES2Driver*>(VideoDriver);
+@@ -224,9 +223,11 @@
+ 			es2->cleanUp();
+ 		}
+ #endif
++#ifdef _IRR_COMPILE_WITH_VULKAN_
+ 		GE::GEVulkanDriver* gevk = dynamic_cast<GE::GEVulkanDriver*>(VideoDriver);
+ 		if (gevk)
+ 			gevk->destroyVulkan();
++#endif
+ 		VideoDriver->drop();
+ 		VideoDriver = NULL;
+ 	}
+@@ -345,6 +346,7 @@
+ // Used in OptionsScreenVideo for live fullscreen toggle for vulkan driver
+ extern "C" void update_fullscreen_desktop(int val)
+ {
++#ifdef _IRR_COMPILE_WITH_VULKAN_
+ 	GE::GEVulkanDriver* gevk = GE::getVKDriver();
+ 	if (!gevk || !GE::getGEConfig()->m_fullscreen_desktop)
+ 		return;
+@@ -362,6 +364,7 @@
+ 		SDL_SetWindowSize(window, prev_width * 0.8f, prev_height * 0.8f);
+ 		SDL_RaiseWindow(window);
+ 	}
++#endif
+ }
+ 
+ 
+@@ -373,6 +376,7 @@
+ 	if (swap_interval > 1)
+ 		swap_interval = 1;
+ 
++#ifdef _IRR_COMPILE_WITH_VULKAN_
+ 	GE::GEVulkanDriver* gevk = GE::getVKDriver();
+ 	if (gevk)
+ 	{
+@@ -380,6 +384,7 @@
+ 		return;
+ 	}
+ 
++#endif
+ 	// Try adaptive vsync first if support
+ 	if (swap_interval > 0)
+ 	{
+--- a/lib/irrlicht/source/Irrlicht/CGUIFileOpenDialog.cpp
++++ b/lib/irrlicht/source/Irrlicht/CGUIFileOpenDialog.cpp
+@@ -5,7 +5,7 @@
+ #include "CGUIFileOpenDialog.h"
+ #ifdef _IRR_COMPILE_WITH_GUI_
+ 
+-#include <locale.h>
++
+ 
+ #include "IGUISkin.h"
+ #include "IGUIEnvironment.h"
+@@ -377,7 +377,7 @@
+ 	core::stringw s;
+ 
+ #if !defined(_IRR_WINDOWS_CE_PLATFORM_)
+-	setlocale(LC_ALL,"");
++	
+ #endif
+ 
+ 	if (FileList)
+@@ -386,11 +386,7 @@
+ 		{
+ 			#ifndef _IRR_WCHAR_FILESYSTEM
+ 			const c8 *cs = (const c8 *)FileList->getFileName(i).c_str();
+-			wchar_t *ws = new wchar_t[strlen(cs) + 1];
+-			int len = mbstowcs(ws,cs,strlen(cs));
+-			ws[len] = 0;
+-			s = ws;
+-			delete [] ws;
++			s = cs;
+ 			#else
+ 			s = FileList->getFileName(i).c_str();
+ 			#endif
+@@ -402,11 +398,7 @@
+ 	{
+ 		#ifndef _IRR_WCHAR_FILESYSTEM
+ 		const c8 *cs = (const c8 *)FileSystem->getWorkingDirectory().c_str();
+-		wchar_t *ws = new wchar_t[strlen(cs) + 1];
+-		int len = mbstowcs(ws,cs,strlen(cs));
+-		ws[len] = 0;
+-		s = ws;
+-		delete [] ws;
++		s = cs;
+ 		#else
+ 		s = FileSystem->getWorkingDirectory();
+ 		#endif
+--- a/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
++++ b/lib/irrlicht/source/Irrlicht/CIrrDeviceSDL.cpp
+@@ -196,10 +196,12 @@
+ 
+ 	if (VideoDriver)
+ 	{
++#ifdef _IRR_COMPILE_WITH_VULKAN_
+ 		if (CreationParams.DriverType == video::EDT_VULKAN)
+ 			createGUIAndVulkanScene();
+ 		else
++#endif
+ 			createGUIAndScene();
+ 	}
+ #ifdef IOS_STK
+ 	SDL_SetEventFilter(handle_app_event, NULL);

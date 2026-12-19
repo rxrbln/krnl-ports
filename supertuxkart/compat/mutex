@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The lock subset used by Irrlicht's file archive manager.
+#pragma once
+#include <pthread.h>
+#include <stdlib.h>
+namespace std {
+template<bool Recursive> class stk_mutex {
+    pthread_mutex_t m;
+public:
+    stk_mutex() {
+        pthread_mutexattr_t attr;
+        if (pthread_mutexattr_init(&attr) ||
+            pthread_mutexattr_settype(&attr, Recursive ? PTHREAD_MUTEX_RECURSIVE : PTHREAD_MUTEX_NORMAL) ||
+            pthread_mutex_init(&m, &attr)) abort();
+        pthread_mutexattr_destroy(&attr);
+    }
+    ~stk_mutex() { pthread_mutex_destroy(&m); }
+    stk_mutex(const stk_mutex&) = delete;
+    stk_mutex& operator=(const stk_mutex&) = delete;
+    void lock() { if (pthread_mutex_lock(&m)) abort(); }
+    void unlock() { if (pthread_mutex_unlock(&m)) abort(); }
+    bool try_lock() { return pthread_mutex_trylock(&m) == 0; }
+};
+using mutex = stk_mutex<false>;
+using recursive_mutex = stk_mutex<true>;
+template<class M> class unique_lock {
+    M* m;
+    bool held;
+public:
+    explicit unique_lock(M& lockable) : m(&lockable), held(false) { lock(); }
+    unique_lock(const unique_lock&) = delete;
+    unique_lock& operator=(const unique_lock&) = delete;
+    unique_lock(unique_lock&& other) noexcept : m(other.m), held(other.held) {
+        other.m = nullptr;
+        other.held = false;
+    }
+    ~unique_lock() { if (held) unlock(); }
+    void lock() { if (!m || held) abort(); m->lock(); held = true; }
+    void unlock() { if (!held) abort(); held = false; m->unlock(); }
+    bool owns_lock() const { return held; }
+};
+template<class M> class lock_guard {
+    M& m;
+public:
+    explicit lock_guard(M& lockable) : m(lockable) { m.lock(); }
+    ~lock_guard() { m.unlock(); }
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+};
+}

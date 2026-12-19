@@ -1,0 +1,165 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -1,3 +1,4 @@
++#include "stage.hpp"
+ 
+ //
+ //  SuperTuxKart - a fun racing game with go-kart
+@@ -2240,6 +2241,7 @@
+         // Init the minimum managers so that user config exists, then
+         // handle all command line options that do not need (or must
+         // not have) other managers initialised:
++        stk_stage("config start");
+         initUserConfig();
+ 
+         CommandLine::addArgsFromUserConfig();
+@@ -2306,6 +2308,7 @@
+         // Create the story mode timer with empty setting first, it will
+         // be reset later after story mode status and player manager is loaded
+         story_mode_timer = new StoryModeTimer();
++        stk_stage("engine start");
+         initRest();
+ 
+ #ifdef ENABLE_WIIUSE
+@@ -2332,9 +2335,11 @@
+ 
+         GUIEngine::addLoadingIcon( irr_driver->getTexture(FileManager::GUI_ICON,
+                                                           "options_video.png"));
++        stk_stage("catalog start");
+         kart_properties_manager -> loadAllKarts    ();
+         kart_properties_manager->onDemandLoadKartTextures(
+             { UserConfigParams::m_default_kart }, false/*unload_unused*/);
++        stk_stage("catalog ready");
+         OfficialKarts::load();
+         handleXmasMode();
+         handleEasterEarMode();
+@@ -2352,6 +2357,7 @@
+ 
+         GUIEngine::addLoadingIcon( irr_driver->getTexture(FileManager::GUI_ICON,
+                                                           "gui_lock.png"  ) );
++        stk_stage("items start");
+         ProjectileManager::get()->loadData();
+ 
+         // Both item_manager and powerup_manager load models and therefore
+@@ -2383,6 +2389,7 @@
+                                                           "banana.png")    );
+ 
+         //handleCmdLine() needs InitTuxkart() so it can't be called first
++        stk_stage("game ready");
+         if (!handleCmdLine(!server_config.empty(), has_parent_process))
+             exit(0);
+ 
+@@ -2527,6 +2534,12 @@
+             if (!GUIEngine::isNoGraphics())
+                 NetworkingLobby::getInstance()->push();
+         }
++        else if (getenv("STK_DEMO_ONCE") && !UserConfigParams::m_no_start_screen)
++        {
++            PlayerManager::get()->enforceCurrentPlayer();
++            if (!DemoWorld::updateIdleTimeAndStartDemo(0.0f))
++                Log::fatal("DemoWorld", "Set --demo-mode=1 and a valid demo track.");
++        }
+         else if (!UserConfigParams::m_no_start_screen)
+         {
+             if (UserConfigParams::m_enforce_current_player)
+@@ -2595,7 +2608,7 @@
+ 
+         // Not replaying
+         // =============
+-        if(!ProfileWorld::isProfileMode())
++        if(!ProfileWorld::isProfileMode() || DemoWorld::isDemoMode())
+         {
+             if(UserConfigParams::m_no_start_screen)
+             {
+--- a/karts/kart_properties_manager.cpp
++++ b/karts/kart_properties_manager.cpp
+@@ -1,3 +1,4 @@
++#include "stage.hpp"
+ //  SuperTuxKart - a fun racing game with go-kart
+ //
+ //  Copyright (C) 2004-2015 Ingo Ruhnke <grumbel@gmx.de>
+@@ -213,6 +214,7 @@
+         for(std::set<std::string>::const_iterator subdir=result.begin();
+             subdir!=result.end(); subdir++)
+         {
++            stk_stage("catalog", subdir->c_str());
+             const bool loaded = loadKart(*dir+*subdir);
+ 
+             if (loaded && loading_icon)
+--- a/modes/world.cpp
++++ b/modes/world.cpp
+@@ -1,3 +1,4 @@
++#include "stage.hpp"
+ //
+ //  SuperTuxKart - a fun racing game with go-kart
+ //  Copyright (C) 2006-2015 SuperTuxKart-Team
+@@ -193,6 +194,7 @@
+     }
+     main_loop->renderGUI(1200);
+     // Create the physics
++    stk_stage("track start");
+     Physics::create();
+     main_loop->renderGUI(1300);
+     unsigned int num_karts = RaceManager::get()->getNumberOfKarts();
+@@ -252,6 +254,7 @@
+                                ? history->getKartIdent(i)
+                                : RaceManager::get()->getKartIdent(i);
+         int local_player_id  = RaceManager::get()->getKartLocalPlayerId(i);
++        stk_stage("kart", kart_ident.c_str());
+         int global_player_id = RaceManager::get()->getKartGlobalPlayerId(i);
+         std::shared_ptr<AbstractKart> new_kart;
+         if (hasTeam())
+@@ -270,6 +273,7 @@
+         m_karts.push_back(new_kart);
+     }  // for i
+ 
++    stk_stage("karts ready");
+     main_loop->renderGUI(7050);
+     // Load other custom models if needed
+     loadCustomModels();
+@@ -705,6 +709,7 @@
+  */
+ void World::onGo()
+ {
++    stk_stage("go");
+     // Reset the brakes now that the prestart
+     // phase is over (braking prevents the karts
+     // from sliding downhill)
+--- a/modes/demo_world.cpp
++++ b/modes/demo_world.cpp
+@@ -1,3 +1,4 @@
++#include "main_loop.hpp"
+ //
+ //  SuperTuxKart - a fun racing game with go-kart
+ //  Copyright (C) 2012-2015 Joerg Henrichs
+@@ -122,6 +123,13 @@
+ void DemoWorld::enterRaceOverState()
+ {
+     // Do not call profile enterRaceOverState, since it will abort
++    if (getenv("STK_DEMO_ONCE"))
++    {
++        Log::info("DemoWorld", "Demo ended with %d finished karts.",
++                  RaceManager::get()->getFinishedKarts());
++        main_loop->abort();
++        return;
++    }
+     StandardRace::enterRaceOverState();
+ }    // enterRaceOverState
+ 
+@@ -141,7 +149,7 @@
+         return false;
+ 
+     m_current_idle_time += dt;
+-    if(m_current_idle_time <= m_max_idle_time)
++    if(m_current_idle_time <= m_max_idle_time && !getenv("STK_DEMO_ONCE"))
+         return false;
+ 
+     if(m_demo_tracks.size()==0)
+@@ -157,6 +165,7 @@
+             Log::warn("[DemoWorld]", "Invalid demo track identifier '%s'.",
+                    m_demo_tracks[0].c_str());
+         m_demo_tracks.erase(m_demo_tracks.begin());
++        if (m_demo_tracks.empty()) return false;
+         track = track_manager->getTrack(m_demo_tracks[0]);
+     }
+     // If all user request tracks are bad and get removed, this will

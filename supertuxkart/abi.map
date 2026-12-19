@@ -1,0 +1,8 @@
+stat stk_stat
+lstat stk_lstat
+fstat stk_fstat
+readdir stk_readdir
+open stk_open
+socket stk_socket
+_setjmp setjmp
+png_set_longjmp_fn stk_png_set_longjmp_fn
