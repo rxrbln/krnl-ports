@@ -1,0 +1,329 @@
+diff --git a/code/botlib/l_memory.c b/code/botlib/l_memory.c
+index 7bc12f6..bcb1976 100644
+--- a/code/botlib/l_memory.c
++++ b/code/botlib/l_memory.c
+@@ -336,6 +336,8 @@ void DumpMemory(void)
+ // Returns:				-
+ // Changes Globals:		-
+ //===========================================================================
++// Keep payloads aligned for the x86_64 ABI after the allocator tag.
++#define BOT_HEADER_SIZE 16
+ #ifdef MEMDEBUG
+ void *GetMemoryDebug(unsigned long size, char *label, char *file, int line)
+ #else
+@@ -345,11 +347,11 @@ void *GetMemory(unsigned long size)
+ 	void *ptr;
+ 	unsigned long int *memid;
+ 
+-	ptr = botimport.GetMemory(size + sizeof(unsigned long int));
++	ptr = botimport.GetMemory(size + BOT_HEADER_SIZE);
+ 	if (!ptr) return NULL;
+ 	memid = (unsigned long int *) ptr;
+ 	*memid = MEM_ID;
+-	return (unsigned long int *) ((char *) ptr + sizeof(unsigned long int));
++	return (unsigned long int *) ((char *) ptr + BOT_HEADER_SIZE);
+ } //end of the function GetMemory
+ //===========================================================================
+ //
+@@ -387,11 +389,11 @@ void *GetHunkMemory(unsigned long size)
+ 	void *ptr;
+ 	unsigned long int *memid;
+ 
+-	ptr = botimport.HunkAlloc(size + sizeof(unsigned long int));
++	ptr = botimport.HunkAlloc(size + BOT_HEADER_SIZE);
+ 	if (!ptr) return NULL;
+ 	memid = (unsigned long int *) ptr;
+ 	*memid = HUNK_ID;
+-	return (unsigned long int *) ((char *) ptr + sizeof(unsigned long int));
++	return (unsigned long int *) ((char *) ptr + BOT_HEADER_SIZE);
+ } //end of the function GetHunkMemory
+ //===========================================================================
+ //
+@@ -424,7 +426,7 @@ void FreeMemory(void *ptr)
+ {
+ 	unsigned long int *memid;
+ 
+-	memid = (unsigned long int *) ((char *) ptr - sizeof(unsigned long int));
++	memid = (unsigned long int *) ((char *) ptr - BOT_HEADER_SIZE);
+ 
+ 	if (*memid == MEM_ID)
+ 	{
+diff --git a/code/botlib/l_precomp.c b/code/botlib/l_precomp.c
+index ae82981..271ca57 100644
+--- a/code/botlib/l_precomp.c
++++ b/code/botlib/l_precomp.c
+@@ -705,8 +705,6 @@ int PC_ExpandBuiltinDefine(source_t *source, token_t *deftoken, define_t *define
+ 										token_t **firsttoken, token_t **lasttoken)
+ {
+ 	token_t *token;
+-	unsigned long t;	//	time_t t; //to prevent LCC warning
+-	char *curtime;
+ 
+ 	token = PC_CopyToken(deftoken);
+ 	switch(define->builtin)
+@@ -735,13 +733,7 @@ int PC_ExpandBuiltinDefine(source_t *source, token_t *deftoken, define_t *define
+ 		} //end case
+ 		case BUILTIN_DATE:
+ 		{
+-			t = time(NULL);
+-			curtime = ctime(&t);
+-			strcpy(token->string, "\"");
+-			strncat(token->string, curtime+4, 7);
+-			strncat(token->string+7, curtime+20, 4);
+-			strcat(token->string, "\"");
+-			free(curtime);
++			strcpy(token->string, "\"" __DATE__ "\"");
+ 			token->type = TT_NAME;
+ 			token->subtype = strlen(token->string);
+ 			*firsttoken = token;
+@@ -750,12 +742,7 @@ int PC_ExpandBuiltinDefine(source_t *source, token_t *deftoken, define_t *define
+ 		} //end case
+ 		case BUILTIN_TIME:
+ 		{
+-			t = time(NULL);
+-			curtime = ctime(&t);
+-			strcpy(token->string, "\"");
+-			strncat(token->string, curtime+11, 8);
+-			strcat(token->string, "\"");
+-			free(curtime);
++			strcpy(token->string, "\"" __TIME__ "\"");
+ 			token->type = TT_NAME;
+ 			token->subtype = strlen(token->string);
+ 			*firsttoken = token;
+diff --git a/code/game/q_math.c b/code/game/q_math.c
+index bb0faf6..1b4f5b3 100644
+--- a/code/game/q_math.c
++++ b/code/game/q_math.c
+@@ -551,13 +551,13 @@ void VectorRotate( vec3_t in, vec3_t matrix[3], vec3_t out )
+ */
+ float Q_rsqrt( float number )
+ {
+-	long i;
++	int i;
+ 	float x2, y;
+ 	const float threehalfs = 1.5F;
+ 
+ 	x2 = number * 0.5F;
+ 	y  = number;
+-	i  = * ( long * ) &y;						// evil floating point bit level hacking
++	i  = * ( int * ) &y;						// evil floating point bit level hacking
+ 	i  = 0x5f3759df - ( i >> 1 );               // what the fuck?
+ 	y  = * ( float * ) &i;
+ 	y  = y * ( threehalfs - ( x2 * y * y ) );   // 1st iteration
+diff --git a/code/qcommon/common.c b/code/qcommon/common.c
+index 7d8f823..a2f64f2 100644
+--- a/code/qcommon/common.c
++++ b/code/qcommon/common.c
+@@ -183,7 +183,9 @@ void QDECL Com_Printf( const char *fmt, ... ) {
+ 			newtime = localtime( &aclock );
+ 
+ 			logfile = FS_FOpenFileWrite( "qconsole.log" );
+-			Com_Printf( "logfile opened on %s\n", asctime( newtime ) );
++			char stamp[64] = "";
++			strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", newtime);
++			Com_Printf("logfile opened on %s\n", stamp);
+ 			if ( com_logfile->integer > 1 ) {
+ 				// force it to not buffer so we get valid
+ 				// data even if we are crashing
+@@ -930,7 +932,7 @@ void *Z_TagMalloc( int size, int tag ) {
+ 	//
+ 	size += sizeof(memblock_t);	// account for size of block header
+ 	size += 4;					// space for memory trash tester
+-	size = (size + 3) & ~3;		// align to 32 bit boundary
++	size = (size + 15) & ~15; // Keep zone allocations aligned on x86_64.
+ 	
+ 	base = rover = zone->rover;
+ 	start = base->prev;
+@@ -1527,7 +1529,7 @@ void Com_InitHunkMemory( void ) {
+ 		Com_Error( ERR_FATAL, "Hunk data failed to allocate %i megs", s_hunkTotal / (1024*1024) );
+ 	}
+ 	// cacheline align
+-	s_hunkData = (byte *) ( ( (int)s_hunkData + 31 ) & ~31 );
++	s_hunkData = (byte *) ( ( (unsigned long)s_hunkData + 31 ) & ~31 );
+ 	Hunk_Clear();
+ 
+ 	Cmd_AddCommand( "meminfo", Com_Meminfo_f );
+diff --git a/code/qcommon/files.c b/code/qcommon/files.c
+index 0e21165..4f98bc3 100644
+--- a/code/qcommon/files.c
++++ b/code/qcommon/files.c
+@@ -2503,7 +2503,7 @@ static void FS_AddGameDirectory( const char *path, const char *dir ) {
+ 		sorted[i] = pakfiles[i];
+ 	}
+ 
+-	qsort( sorted, numfiles, 4, paksort );
++	qsort( sorted, numfiles, sizeof(*sorted), paksort );
+ 
+ 	for ( i = 0 ; i < numfiles ; i++ ) {
+ 		pakfile = FS_BuildOSPath( path, dir, sorted[i] );
+diff --git a/code/qcommon/md4.c b/code/qcommon/md4.c
+index 03fbcc2..e530b07 100644
+--- a/code/qcommon/md4.c
++++ b/code/qcommon/md4.c
+@@ -12,7 +12,7 @@ typedef unsigned char *POINTER;
+ typedef unsigned short int UINT2;
+ 
+ /* UINT4 defines a four byte word */
+-typedef unsigned long int UINT4;
++typedef unsigned int UINT4;
+ 
+   
+ /* MD4.H - header file for MD4C.C */
+diff --git a/code/qcommon/qcommon.h b/code/qcommon/qcommon.h
+index ad175f4..72b3901 100644
+--- a/code/qcommon/qcommon.h
++++ b/code/qcommon/qcommon.h
+@@ -318,7 +318,9 @@ void	VM_Free( vm_t *vm );
+ void	VM_Clear(void);
+ vm_t	*VM_Restart( vm_t *vm );
+ 
+-int		QDECL VM_Call( vm_t *vm, int callNum, ... );
++// Supply the ten 32-bit argument slots expected by the bytecode interpreter.
++#define VM_Call(vm, ...) VM_InterpretCall((vm), (int[10]){__VA_ARGS__})
++int VM_InterpretCall(vm_t *vm, int *args);
+ 
+ void	VM_Debug( int level );
+ 
+diff --git a/code/qcommon/vm.c b/code/qcommon/vm.c
+index a6b1e3c..0fc2dad 100644
+--- a/code/qcommon/vm.c
++++ b/code/qcommon/vm.c
+@@ -471,25 +471,6 @@ vm_t *VM_Create( const char *module, int (*systemCalls)(int *),
+ 	Q_strncpyz( vm->name, module, sizeof( vm->name ) );
+ 	vm->systemCall = systemCalls;
+ 
+-	// never allow dll loading with a demo
+-	if ( interpret == VMI_NATIVE ) {
+-		if ( Cvar_VariableValue( "fs_restrict" ) ) {
+-			interpret = VMI_COMPILED;
+-		}
+-	}
+-
+-	if ( interpret == VMI_NATIVE ) {
+-		// try to load as a system dll
+-		Com_Printf( "Loading dll file %s.\n", vm->name );
+-		vm->dllHandle = Sys_LoadDll( module, vm->fqpath , &vm->entryPoint, VM_DllSyscall );
+-		if ( vm->dllHandle ) {
+-			return vm;
+-		}
+-
+-		Com_Printf( "Failed to load dll, looking for qvm.\n" );
+-		interpret = VMI_COMPILED;
+-	}
+-
+ 	// load the image
+ 	Com_sprintf( filename, sizeof(filename), "vm/%s.qvm", vm->name );
+ 	Com_Printf( "Loading vm file %s.\n", filename );
+@@ -541,13 +522,8 @@ vm_t *VM_Create( const char *module, int (*systemCalls)(int *),
+ 	// copy or compile the instructions
+ 	vm->codeLength = header->codeLength;
+ 
+-	if ( interpret >= VMI_COMPILED ) {
+-		vm->compiled = qtrue;
+-		VM_Compile( vm, header );
+-	} else {
+-		vm->compiled = qfalse;
+-		VM_PrepareInterpreter( vm, header );
+-	}
++	vm->compiled = qfalse;
++	VM_PrepareInterpreter( vm, header );
+ 
+ 	// free the original file
+ 	FS_FreeFile( header );
+@@ -665,13 +641,9 @@ locals from sp
+ #define	MAX_STACK	256
+ #define	STACK_MASK	(MAX_STACK-1)
+ 
+-int	QDECL VM_Call( vm_t *vm, int callnum, ... ) {
+-	vm_t	*oldVM;
+-	int		r;
+-	int i;
+-	int args[16];
+-	va_list ap;
+-
++int VM_InterpretCall(vm_t *vm, int *args) {
++	vm_t *oldVM;
++	int r;
+ 
+ 	if ( !vm ) {
+ 		Com_Error( ERR_FATAL, "VM_Call with NULL vm" );
+@@ -682,27 +654,10 @@ int	QDECL VM_Call( vm_t *vm, int callnum, ... ) {
+ 	lastVM = vm;
+ 
+ 	if ( vm_debugLevel ) {
+-	  Com_Printf( "VM_Call( %i )\n", callnum );
++	  Com_Printf( "VM_Call( %i )\n", args[0] );
+ 	}
+ 
+-	// if we have a dll loaded, call it directly
+-	if ( vm->entryPoint ) {
+-		//rcg010207 -  see dissertation at top of VM_DllSyscall() in this file.
+-		va_start(ap, callnum);
+-		for (i = 0; i < sizeof (args) / sizeof (args[i]); i++) {
+-			args[i] = va_arg(ap, int);
+-		}
+-		va_end(ap);
+-
+-		r = vm->entryPoint( callnum,  args[0],  args[1],  args[2], args[3],
+-                            args[4],  args[5],  args[6], args[7],
+-                            args[8],  args[9], args[10], args[11],
+-                            args[12], args[13], args[14], args[15]);
+-	} else if ( vm->compiled ) {
+-		r = VM_CallCompiled( vm, &callnum );
+-	} else {
+-		r = VM_CallInterpreted( vm, &callnum );
+-	}
++	r = VM_CallInterpreted( vm, args );
+ 
+ 	if ( oldVM != NULL ) // bk001220 - assert(currentVM!=NULL) for oldVM==NULL
+ 	  currentVM = oldVM;
+diff --git a/code/renderer/tr_local.h b/code/renderer/tr_local.h
+index 8ad6701..64d5093 100644
+--- a/code/renderer/tr_local.h
++++ b/code/renderer/tr_local.h
+@@ -1266,7 +1266,7 @@ typedef struct stageVars
+ typedef struct shaderCommands_s 
+ {
+ 	glIndex_t	indexes[SHADER_MAX_INDEXES];
+-	vec4_t		xyz[SHADER_MAX_VERTEXES];
++	vec4_t		xyz[SHADER_MAX_VERTEXES] __attribute__((aligned(16)));
+ 	vec4_t		normal[SHADER_MAX_VERTEXES];
+ 	vec2_t		texCoords[SHADER_MAX_VERTEXES][2];
+ 	color4ub_t	vertexColors[SHADER_MAX_VERTEXES];
+diff --git a/code/renderer/tr_main.c b/code/renderer/tr_main.c
+index 1c92579..3ca6662 100644
+--- a/code/renderer/tr_main.c
++++ b/code/renderer/tr_main.c
+@@ -1003,7 +1003,11 @@ qsort replacement
+ 
+ =================
+ */
+-#define	SWAP_DRAW_SURF(a,b) temp=((int *)a)[0];((int *)a)[0]=((int *)b)[0];((int *)b)[0]=temp; temp=((int *)a)[1];((int *)a)[1]=((int *)b)[1];((int *)b)[1]=temp;
++static void SWAP_DRAW_SURF(void *left, void *right) {
++    drawSurf_t *a = left, *b = right, temp = *a;
++    *a = *b;
++    *b = temp;
++}
+ 
+ /* this parameter defines the cutoff between using quick sort and
+    insertion sort for arrays; arrays with lengths shorter or equal to the
+@@ -1013,7 +1017,6 @@ qsort replacement
+ 
+ static void shortsort( drawSurf_t *lo, drawSurf_t *hi ) {
+     drawSurf_t	*p, *max;
+-	int			temp;
+ 
+     while (hi > lo) {
+         max = lo;
+@@ -1044,11 +1047,7 @@ void qsortFast (
+     unsigned size;              /* size of the sub-array */
+     char *lostk[30], *histk[30];
+     int stkptr;                 /* stack for saving sub-array to be processed */
+-	int	temp;
+ 
+-	if ( sizeof(drawSurf_t) != 8 ) {
+-		ri.Error( ERR_DROP, "change SWAP_DRAW_SURF macro" );
+-	}
+ 
+     /* Note: the number of stack entries required is no more than
+        1 + log2(size), so 30 is sufficient for any array */

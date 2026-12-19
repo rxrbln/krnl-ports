@@ -4,7 +4,7 @@
 
 ARCH  ?= x86_64
 KRNL  ?= ..
-PORTS := tyrquake sdl3 sdl2-compat sdl12-compat
+PORTS := q3a tyrquake sdl3 sdl2-compat sdl12-compat
 
 TOP   := $(CURDIR)
 SDK   := $(abspath $(KRNL))/build/$(ARCH)/sdk.mk
@@ -12,7 +12,7 @@ OUT   := $(TOP)/build/$(ARCH)
 DIST  := $(TOP)/distfiles
 
 .PHONY: all clean sdk $(PORTS)
-all: $(PORTS)
+all: $(filter-out q3a,$(PORTS))
 
 # krnl writes its compiler, flags and libraries into sdk.mk
 sdk:
