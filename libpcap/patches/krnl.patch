@@ -1,0 +1,26 @@
+--- a/pcap.c
++++ b/pcap.c
+@@ -1552,7 +1552,7 @@
+ }
+ #endif /* !defined(HAVE_PACKET32) */
+ 
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(__krnl__)
+ /*
+  * We don't just fetch the entire list of devices, search for the
+  * particular device, and use its first IPv4 address, as that's too
+--- a/pcap-int.h
++++ b/pcap-int.h
+@@ -599,8 +599,12 @@
+ /*
+  * On other OSes, just use Boring Old fopen().
+  */
++#ifdef __krnl__
++FILE *pcapint_charset_fopen(const char *, const char *);
++#else
+ #define pcapint_charset_fopen(path, mode)	fopen((path), (mode))
+ #endif
++#endif
+ 
+ /*
+  * Internal interfaces for loading code at run time.
