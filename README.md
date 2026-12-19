@@ -12,6 +12,8 @@ In a checkout of its own, `KRNL=<krnl tree>` names the tree to build against.
 
 | Port | Program | Needs at run time |
 |------|---------|-------------------|
+| `libpcap` | [libpcap](https://www.tcpdump.org/) 1.11.1, static library and headers | krnl network server for live capture |
+| `tcpdump` | [tcpdump](https://www.tcpdump.org/) 4.99.7, linked with `libpcap` | root for live capture |
 | `tyrquake` | [TyrQuake](https://disenchant.net/tyrquake/) 0.71, NetQuake with OpenGL | `id1/pak0.pak` of Quake, given with `-basedir` |
 | `sdl3` | [SDL](https://libsdl.org) 3.4.22 with a backend for krnl: `lib/libSDL3.a`, `include` | gpu-srv, hid-srv, snd-srv |
 | `sdl2-compat` | [sdl2-compat](https://github.com/libsdl-org/sdl2-compat) 2.32.76 on `sdl3`: `lib/libSDL2.a`, `include` | the same |
@@ -19,6 +21,35 @@ In a checkout of its own, `KRNL=<krnl tree>` names the tree to build against.
 
 TyrQuake is tested on x86_64 in QEMU (`timedemo demo1`). x86 builds. The other architectures do not link yet, as krnl lacks the helper
 functions of the compiler for `long double` there.
+
+## libpcap and tcpdump
+
+Use a krnl SDK with `abi/capture.h`. In addition to the SDK toolchain, the build uses
+curl, sha256sum, tar, patch, sed, Bison, Flex and llvm-strip. The ports verify the SHA-256
+digests of the upstream source archives before unpacking them.
+
+```sh
+make -C ports ARCH=x86_64 tcpdump
+```
+
+The executable is `ports/build/x86_64/tcpdump/tcpdump`. To build the library alone use
+`make -C ports ARCH=x86_64 libpcap`. Add `-Iports/build/x86_64/libpcap/include` when
+compiling a client and link `ports/build/x86_64/libpcap/lib/libpcap.a` before `KRNL_LIBS`.
+
+The passive backend lists devices from `/net/interfaces` and opens `/net/<interface>/capture`.
+It reports raw IP on `lo` and Ethernet on other interfaces. Use `tcpdump -D` to list them and
+`tcpdump -p -i eth0 -nn icmp` to capture without requesting promiscuous mode. The backend
+supports directions, selectable descriptors, timeouts, nonblocking reads and userspace BPF.
+Built-in and isolated wired drivers with receive filter controls support
+`pcap_set_promisc`. The last requesting handle to close restores normal reception.
+Unsupported devices return `PCAP_WARNING_PROMISC_NOTSUP` with an active handle.
+Use `-p` to opt out even when other readers request promiscuous reception.
+Receive statistics count records read before filtering. Drops reflect the last record read.
+
+Filter expressions support numeric IPv4 and IPv6 addresses, IPv4 host lookups and a small
+built-in list of protocol and service names. Use numeric ports for other services. Reverse
+DNS, privilege switching, monitor mode and injection are unavailable.
+With `-v -w`, statistics are printed at the end of capture.
 
 ## SDL
 

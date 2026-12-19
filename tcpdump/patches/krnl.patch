@@ -1,0 +1,132 @@
+--- a/tcpdump.c
++++ b/tcpdump.c
+@@ -121,8 +121,10 @@
+ #include <sys/time.h>
+ #include <sys/wait.h>
+ #include <sys/resource.h>
++#ifndef __krnl__
+ #include <pwd.h>
+ #include <grp.h>
++#endif
+ #endif /* _WIN32 */
+ 
+ /*
+@@ -278,7 +280,9 @@
+ static void print_packet(u_char *, const struct pcap_pkthdr *, const u_char *);
+ static void dump_packet_and_trunc(u_char *, const struct pcap_pkthdr *, const u_char *);
+ static void dump_packet(u_char *, const struct pcap_pkthdr *, const u_char *);
++#ifndef __krnl__
+ static void droproot(const char *, const char *);
++#endif
+ 
+ #ifdef SIGNAL_REQ_INFO
+ static void requestinfo(int);
+@@ -801,7 +805,7 @@
+ #define IMMEDIATE_MODE_USAGE ""
+ #endif
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__krnl__)
+ /* Drop root privileges and chroot if necessary */
+ static void
+ droproot(const char *username, const char *chroot_dir)
+@@ -1539,10 +1543,12 @@
+ 	u_char *pcap_userdata;
+ 	char ebuf[PCAP_ERRBUF_SIZE];
+ 	char VFileLine[PATH_MAX + 1];
++#ifndef __krnl__
+ 	const char *username = NULL;
+ #ifndef _WIN32
+ 	const char *chroot_dir = NULL;
+ #endif
++#endif
+ 	char *ret = NULL;
+ 	char *end;
+ #ifdef HAVE_PCAP_FINDALLDEVS
+@@ -1760,7 +1766,9 @@
+ 	 * implicitly the first time we call localtime() or mktime(),
+ 	 * but in some cases (sandboxing, chroot) this may be too late.
+ 	 */
++#ifndef __krnl__
+ 	tzset();
++#endif
+ 
+ 	while (
+ 	    (op = getopt_long(argc, argv, SHORTOPTS, longopts, NULL)) != -1)
+@@ -2162,7 +2170,11 @@
+ #endif
+ 
+ 		case 'Z':
++#ifdef __krnl__
++			error("-Z is not supported on krnl");
++#else
+ 			username = optarg;
++#endif
+ 			break;
+ 
+ 		case '#':
+@@ -2317,7 +2329,7 @@
+ 		 * In either case, we're reading a savefile, not doing
+ 		 * a live capture.
+ 		 */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__krnl__)
+ 		/*
+ 		 * We don't need network access, so relinquish any set-UID
+ 		 * or set-GID privileges we have (if any).
+@@ -2475,7 +2487,7 @@
+ 		 * Let user own process after capture device has
+ 		 * been opened.
+ 		 */
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__krnl__)
+ 		if (setgid(getgid()) != 0 || setuid(getuid()) != 0)
+ 			fprintf(stderr, "Warning: setgid/setuid failed !\n");
+ #endif /* _WIN32 */
+@@ -2594,7 +2606,7 @@
+ 		(void)setsignal(SIGHUP, oldhandler);
+ #endif /* _WIN32 */
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__krnl__)
+ 	/*
+ 	 * If a user name was specified with "-Z", attempt to switch to
+ 	 * that user's UID.  This would probably be used with sudo,
+@@ -2824,7 +2836,7 @@
+ 		    verbose_stats_dump, NULL, 1000, 1000,
+ 		    WT_EXECUTEDEFAULT|WT_EXECUTELONGFUNCTION);
+ 		setvbuf(stderr, NULL, _IONBF, 0);
+-#else /* _WIN32 */
++#elif !defined(__krnl__)
+ 		/*
+ 		 * Assume this is UN*X, and that it has setitimer(); that
+ 		 * dates back to UNIX 95.
+@@ -3030,7 +3042,7 @@
+ static void
+ (*setsignal (int sig, void (*func)(int)))(int)
+ {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__krnl__)
+ 	return (signal(sig, func));
+ #else
+ 	struct sigaction old, new;
+@@ -3071,7 +3083,7 @@
+ 		CloseHandle(timer_handle);
+ 		timer_handle = INVALID_HANDLE_VALUE;
+         }
+-#else /* _WIN32 */
++#elif !defined(__krnl__)
+ 	struct itimerval timer;
+ 
+ 	timer.it_interval.tv_sec = 0;
+--- a/print-radius.c
++++ b/print-radius.c
+@@ -1254,7 +1254,7 @@
+    }
+ 
+    attr_time = GET_BE_U_4(data);
+-   strlcpy(string, ctime(&attr_time), sizeof(string));
++   strftime(string, sizeof(string), "%a %b %d %H:%M:%S %Y", localtime(&attr_time));
+    /* Get rid of the newline */
+    string[24] = '\0';
+    ND_PRINT("%.24s", string);
